@@ -4,6 +4,7 @@ use infrarust_config::{ProxyConfig, ServerConfig};
 use infrarust_protocol::registry::PacketRegistry;
 use infrarust_server_manager::ServerManagerService;
 
+use crate::admission::AdmissionService;
 use crate::ban::manager::BanManager;
 use crate::event_bus::EventBusImpl;
 use crate::filter::codec_registry::CodecFilterRegistryImpl;
@@ -32,6 +33,8 @@ pub struct ProxyServices {
     pub(crate) packet_registry: Arc<PacketRegistry>,
     pub server_manager: Option<Arc<ServerManagerService>>,
     pub ban_manager: Arc<BanManager>,
+    /// Plugin-owned admission guards for configured destinations.
+    pub admission_service: Arc<AdmissionService>,
     pub(crate) config: Arc<ProxyConfig>,
     pub(crate) config_path: std::path::PathBuf,
     pub domain_router: Arc<DomainRouter>,

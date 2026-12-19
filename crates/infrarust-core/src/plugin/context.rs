@@ -18,6 +18,7 @@ use infrarust_api::permissions::{
 };
 use infrarust_api::plugin::PluginContext;
 use infrarust_api::provider::PluginConfigProvider;
+use infrarust_api::services::admission_guard::AdmissionGuard;
 use infrarust_api::services::providers::{ProviderKind, ProviderRejected};
 use infrarust_api::services::proxy_info::ProxyInfo;
 use infrarust_api::services::scheduler::Scheduler;
@@ -31,6 +32,7 @@ use infrarust_api::services::{
     server_manager::ServerManager,
 };
 
+use crate::admission::{AdmissionRegistration, AdmissionService};
 use crate::ban::BanManager;
 use crate::handoff::PluginConnectionClaims;
 use crate::limbo::registry::LimboHandlerRegistry;
@@ -52,6 +54,7 @@ const UNUSABLE_DATA_DIR: &str = ".invalid-plugin-id";
 
 pub struct HostRegistries {
     pub ban_manager: Option<Arc<BanManager>>,
+    pub admission_service: Arc<AdmissionService>,
     pub permissions: Arc<PermissionService>,
     pub limbo_handlers: Arc<LimboHandlerRegistry>,
     pub services: Arc<ServiceRegistryImpl>,
@@ -65,6 +68,8 @@ pub struct PluginContextImpl {
     ban_service: Arc<dyn BanService>,
     ban_manager: Option<Arc<BanManager>>,
     registered_ban_provider: AtomicBool,
+    admission_service: Arc<AdmissionService>,
+    admission_registration: Mutex<Option<AdmissionRegistration>>,
     permissions: Arc<PermissionService>,
     registered_permission_provider: AtomicBool,
     config_service: Arc<dyn ConfigService>,
@@ -133,6 +138,8 @@ impl PluginContextImpl {
             ban_service,
             ban_manager: registries.ban_manager,
             registered_ban_provider: AtomicBool::new(false),
+            admission_service: registries.admission_service,
+            admission_registration: Mutex::new(None),
             permissions: registries.permissions,
             registered_permission_provider: AtomicBool::new(false),
             config_service,
@@ -200,6 +207,8 @@ impl PluginContextImpl {
             ban_service: _,
             ban_manager,
             registered_ban_provider,
+            admission_service,
+            admission_registration,
             permissions,
             registered_permission_provider,
             config_service: _,
@@ -238,6 +247,10 @@ impl PluginContextImpl {
             && let Some(bans) = ban_manager
         {
             bans.unregister_provider(plugin_id);
+        }
+
+        if let Some(registration) = lock(admission_registration).take() {
+            admission_service.unregister(plugin_id, registration);
         }
 
         if registered_permission_provider.swap(false, Ordering::SeqCst)
@@ -292,6 +305,24 @@ impl PluginContext for PluginContextImpl {
         };
         bans.register_provider(&self.plugin_id, provider)?;
         self.registered_ban_provider.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn register_admission_guard(
+        &self,
+        guard: Arc<dyn AdmissionGuard>,
+    ) -> Result<(), ProviderRejected> {
+        if !self.capabilities.has(Capability::AdmissionGuard) {
+            tracing::warn!(
+                plugin = %self.plugin_id,
+                "register_admission_guard denied: missing admission-guard capability"
+            );
+            return Err(ProviderRejected::MissingCapability {
+                kind: ProviderKind::AdmissionGuard,
+            });
+        }
+        let registration = self.admission_service.register(&self.plugin_id, guard)?;
+        *lock(&self.admission_registration) = Some(registration);
         Ok(())
     }
 

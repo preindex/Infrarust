@@ -21,6 +21,7 @@ use crate::permissions::{
     PermissionNode, PermissionNodeError, PermissionNodeInfo, PermissionProvider,
 };
 use crate::services::{
+    admission_guard::AdmissionGuard,
     ban_service::{BanProvider, BanService},
     config_service::ConfigService,
     load_balancer::LoadBalancerService,
@@ -366,6 +367,12 @@ pub trait PluginContext: Send + Sync + crate::__sealed::Sealed {
     fn register_permission_provider(
         &self,
         provider: Arc<dyn PermissionProvider>,
+    ) -> Result<(), ProviderRejected>;
+
+    /// Registers an admission guard under the calling plugin's own namespace.
+    fn register_admission_guard(
+        &self,
+        guard: Arc<dyn AdmissionGuard>,
     ) -> Result<(), ProviderRejected>;
 
     fn register_permission_node(&self, node: PermissionNode) -> Result<(), PermissionNodeError>;

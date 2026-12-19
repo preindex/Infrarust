@@ -108,6 +108,13 @@ pub(crate) async fn run_handler_chain(
                         tracing::warn!(error = %e, "failed to send limbo spawn sequence");
                         return LimboExit::Kick(Component::text("Internal error"));
                     }
+                    spawn_sent = true;
+                }
+                if spawn_sent
+                    && let Err(error) = flush_outgoing(&mut io.client, &mut limbo.core).await
+                {
+                    tracing::debug!(%error, "client disconnected while flushing limbo handler output");
+                    return LimboExit::ClientDisconnected;
                 }
                 return chain_result;
             }
@@ -144,6 +151,12 @@ pub(crate) async fn run_handler_chain(
             tracing::warn!(error = %e, "failed to send limbo spawn sequence");
             return LimboExit::Kick(Component::text("Internal error"));
         }
+        spawn_sent = true;
+    }
+
+    if spawn_sent && let Err(error) = flush_outgoing(&mut io.client, &mut limbo.core).await {
+        tracing::debug!(%error, "client disconnected while flushing limbo handler output");
+        return LimboExit::ClientDisconnected;
     }
 
     LimboExit::Completed
@@ -167,6 +180,19 @@ async fn send_initial_spawn(ctx: &SessionContext<'_>, io: &mut SessionIo) -> Res
         ctx.session.kind().online_mode(),
     )
     .await
+}
+
+/// Writes handler packets queued before the handler returned. In particular,
+/// an immediately accepted handler may enqueue a title before the limbo spawn
+/// sequence; write it only after the client has entered the play state.
+async fn flush_outgoing(
+    client: &mut ClientBridge,
+    core: &mut VirtualSessionCore,
+) -> Result<(), CoreError> {
+    while let Ok(frame) = core.outgoing_rx.try_recv() {
+        client.write_frame(&frame).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -309,6 +335,13 @@ async fn wait_for_hold(
     }
 
     loop {
+        // A handler can queue a final title and complete its hold in the same
+        // turn. Drain first so the completion channel cannot win the early
+        // try_recv below and discard that queued player feedback.
+        if let Err(error) = flush_outgoing(client, core).await {
+            tracing::debug!(%error, "client disconnected while flushing limbo handler output");
+            return ControlFlow::Break(LimboExit::ClientDisconnected);
+        }
         if in_flight.is_none() {
             match complete.try_recv() {
                 Ok(outcome) => return process_outcome(outcome),

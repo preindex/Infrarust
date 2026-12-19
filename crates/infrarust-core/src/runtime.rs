@@ -201,6 +201,7 @@ impl ProxyRuntimeBuilder {
             plugin_permissions(plugin_cfgs, trusted),
             HostWiring {
                 ban_manager: Arc::clone(&services.ban_manager),
+                admission_service: Arc::clone(&services.admission_service),
                 permissions: Arc::clone(&services.permission_service),
                 limbo_handlers: Arc::clone(&services.limbo_handler_registry),
                 channels: Arc::clone(&services.plugin_messaging),

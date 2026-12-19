@@ -37,7 +37,11 @@ enum LabelScope {
 
 /// Converts Docker container labels to a `ServerConfig`.
 ///
-/// Only the original container key set is read.
+/// Only the original container key set is read, plus the admission keys:
+/// `infrarust.admissionGuards` (comma-separated namespaces),
+/// `infrarust.admissionPolicy.<plugin-id>` (a JSON policy), and the deprecated
+/// Discord aliases `infrarust.discordCommunity`, `infrarust.discordCommunities`
+/// and `infrarust.whitelistThroughDiscord`.
 pub fn labels_to_server_config(
     container_name: &str,
     labels: &HashMap<String, String>,
@@ -101,6 +105,10 @@ fn build_server_config(
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
 
+    let (discord_communities, whitelist_through_discord) = parse_discord_settings(labels);
+    let (admission_guards, admission_policies) =
+        parse_admission_settings(labels, whitelist_through_discord);
+
     let server_address: ServerAddress = address.parse().unwrap_or_else(|_| ServerAddress {
         host: address.to_string(),
         port: infrarust_config::DEFAULT_MC_PORT,
@@ -124,6 +132,15 @@ fn build_server_config(
         "send_proxy_protocol".into(),
         Value::Boolean(send_proxy_protocol),
     );
+    table.insert(
+        "admission_guards".into(),
+        Value::Array(admission_guards.into_iter().map(Value::String).collect()),
+    );
+    table.insert(
+        "admission_policies".into(),
+        Value::try_from(admission_policies).map_err(serde::de::Error::custom)?,
+    );
+    insert_discord_settings(&mut table, &discord_communities, whitelist_through_discord);
     for key in ["name", "network"] {
         if let Some(value) = labels.get(&format!("infrarust.{key}")) {
             table.insert(key.into(), Value::String(value.clone()));
@@ -223,6 +240,119 @@ fn domain_allowed(allowed: &[String], domain: &str) -> bool {
     allowed
         .iter()
         .any(|entry| entry == domain || (!is_pattern && WildMatch::new(entry).matches(domain)))
+}
+
+fn parse_admission_settings(
+    labels: &HashMap<String, String>,
+    legacy_enabled: bool,
+) -> (Vec<String>, HashMap<String, serde_json::Value>) {
+    let mut guards: Vec<String> = labels
+        .get("infrarust.admissionGuards")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut policies = HashMap::new();
+    for (key, value) in labels {
+        let Some(namespace) = key.strip_prefix("infrarust.admissionPolicy.") else {
+            continue;
+        };
+        match serde_json::from_str::<serde_json::Value>(value) {
+            Ok(policy) => {
+                policies.insert(namespace.to_owned(), policy);
+            }
+            Err(error) => {
+                tracing::warn!(label = %key, %error, "invalid admission policy JSON label")
+            }
+        }
+    }
+    if legacy_enabled && !guards.iter().any(|guard| guard == "discord") {
+        guards.push("discord".to_owned());
+    }
+    (guards, policies)
+}
+
+fn parse_discord_settings(labels: &HashMap<String, String>) -> (Vec<String>, bool) {
+    if labels.contains_key("infrarust.discordCommunity")
+        || labels.contains_key("infrarust.discordCommunities")
+        || labels.contains_key("infrarust.whitelistThroughDiscord")
+    {
+        tracing::warn!(
+            "legacy Discord admission labels are deprecated; use infrarust.admissionGuards and infrarust.admissionPolicy.<plugin-id>"
+        );
+    }
+    let mut communities = Vec::new();
+    let mut invalid_community = false;
+    if let Some(raw) = labels.get("infrarust.discordCommunity") {
+        match parse_discord_guild_id("infrarust.discordCommunity", raw) {
+            Some(id) => communities.push(id),
+            None => invalid_community = true,
+        }
+    }
+    if let Some(raw) = labels.get("infrarust.discordCommunities") {
+        for raw_id in raw.split(',') {
+            match parse_discord_guild_id("infrarust.discordCommunities", raw_id) {
+                Some(id) if !communities.contains(&id) => communities.push(id),
+                Some(_) => {}
+                None => invalid_community = true,
+            }
+        }
+    }
+    if invalid_community {
+        // Do not silently shrink an any-of policy when only some listed IDs
+        // parse. An enabled gate with no communities is denied by the core.
+        communities.clear();
+    }
+
+    let whitelist_enabled = labels
+        .get("infrarust.whitelistThroughDiscord")
+        .is_some_and(|value| match value.trim() {
+            "true" => true,
+            "false" => false,
+            invalid => {
+                // A malformed gate value must not silently disable protection.
+                tracing::warn!(
+                    label = "infrarust.whitelistThroughDiscord",
+                    value = %invalid,
+                    "invalid Discord whitelist label; keeping the gate enabled"
+                );
+                true
+            }
+        });
+    (communities, whitelist_enabled)
+}
+
+fn insert_discord_settings(table: &mut Table, communities: &[String], whitelist_enabled: bool) {
+    table.insert(
+        "discord_communities".into(),
+        Value::Array(communities.iter().cloned().map(Value::String).collect()),
+    );
+    table.insert(
+        "whitelist_through_discord".into(),
+        Value::Boolean(whitelist_enabled),
+    );
+}
+
+fn parse_discord_guild_id(key: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let id = raw
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| raw.parse::<u64>().ok())
+        .flatten()
+        .filter(|id| *id != 0);
+
+    match id {
+        Some(id) => Some(id.to_string()),
+        None => {
+            tracing::warn!(label = %key, value = %raw, "ignoring invalid Discord guild ID label");
+            None
+        }
+    }
 }
 
 /// Adds the swarm-only keys to `table`. Each key is validated on its own so a
@@ -416,4 +546,120 @@ pub fn resolve_container_address(
     }
 
     None
+}
+
+#[cfg(test)]
+mod admission_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn labels(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn config(pairs: &[(&str, &str)]) -> ServerConfig {
+        let mut all = vec![("infrarust.domains", "a.test")];
+        all.extend_from_slice(pairs);
+        labels_to_server_config("c", &labels(&all), "10.0.0.2:25565").unwrap()
+    }
+
+    #[test]
+    fn no_admission_labels_means_no_guards() {
+        let cfg = config(&[]);
+        assert!(cfg.configured_admission_guards().is_empty());
+        assert!(cfg.discord_communities.is_empty());
+        assert!(!cfg.whitelist_through_discord);
+    }
+
+    #[test]
+    fn admission_guards_are_a_trimmed_comma_list() {
+        let cfg = config(&[("infrarust.admissionGuards", " acme , ,other")]);
+        assert_eq!(cfg.configured_admission_guards(), ["acme", "other"]);
+    }
+
+    #[test]
+    fn admission_policy_labels_are_json_per_namespace() {
+        let cfg = config(&[
+            ("infrarust.admissionPolicy.acme", r#"{"roles":["vip"]}"#),
+            ("infrarust.admissionPolicy.broken", "{not json"),
+        ]);
+        assert_eq!(
+            cfg.admission_policy("acme"),
+            serde_json::json!({"roles": ["vip"]})
+        );
+        assert_eq!(cfg.admission_policy("broken"), serde_json::json!({}));
+    }
+
+    #[test]
+    fn whitelist_through_discord_adds_the_discord_guard() {
+        let cfg = config(&[
+            ("infrarust.whitelistThroughDiscord", "true"),
+            ("infrarust.discordCommunity", "123456789012345678"),
+            ("infrarust.proxy_mode", "client_only"),
+        ]);
+        assert!(cfg.whitelist_through_discord);
+        assert_eq!(cfg.configured_admission_guards(), ["discord"]);
+        assert_eq!(
+            cfg.admission_policy("discord"),
+            serde_json::json!({"communities": ["123456789012345678"]})
+        );
+    }
+
+    #[test]
+    fn a_guard_listed_twice_is_not_duplicated_by_the_legacy_alias() {
+        let cfg = config(&[
+            ("infrarust.admissionGuards", "discord"),
+            ("infrarust.whitelistThroughDiscord", "true"),
+        ]);
+        assert_eq!(cfg.configured_admission_guards(), ["discord"]);
+    }
+
+    #[test]
+    fn whitelist_through_discord_false_is_off() {
+        let cfg = config(&[("infrarust.whitelistThroughDiscord", "false")]);
+        assert!(!cfg.whitelist_through_discord);
+        assert!(cfg.configured_admission_guards().is_empty());
+    }
+
+    #[test]
+    fn a_malformed_whitelist_value_keeps_the_gate_enabled() {
+        let cfg = config(&[("infrarust.whitelistThroughDiscord", "maybe")]);
+        assert!(cfg.whitelist_through_discord);
+    }
+
+    #[test]
+    fn discord_communities_dedupe_and_normalise() {
+        let cfg = config(&[
+            ("infrarust.discordCommunity", "0123"),
+            ("infrarust.discordCommunities", "123, 456,456"),
+        ]);
+        assert_eq!(cfg.discord_communities, ["123", "456"]);
+    }
+
+    #[test]
+    fn one_invalid_community_clears_the_whole_list() {
+        let cfg = config(&[
+            ("infrarust.discordCommunity", "123"),
+            ("infrarust.discordCommunities", "456,abc"),
+        ]);
+        assert!(cfg.discord_communities.is_empty());
+    }
+
+    #[test]
+    fn a_zero_or_negative_community_is_invalid() {
+        assert!(
+            config(&[("infrarust.discordCommunity", "0")])
+                .discord_communities
+                .is_empty()
+        );
+        assert!(
+            config(&[("infrarust.discordCommunity", "-5")])
+                .discord_communities
+                .is_empty()
+        );
+    }
 }

@@ -22,6 +22,7 @@ use infrarust_protocol::io::PacketFrame;
 use infrarust_protocol::version::{ConnectionState, ProtocolVersion};
 use tokio_util::sync::CancellationToken;
 
+use crate::admission::{AdmissionService, Authorization};
 use crate::error::CoreError;
 use crate::loadbalancer::LoadBalancer;
 use crate::session::backend_bridge::BackendBridge;
@@ -101,6 +102,7 @@ pub(crate) async fn perform_switch(
     io: &mut SessionIo,
     current_server: &ServerId,
     target: SwitchTarget,
+    admission_stage: infrarust_api::services::AdmissionStage,
 ) -> Result<SwitchResult, CoreError> {
     let destination = match approve(ctx, current_server, target).await? {
         Approval::Go(destination) => destination,
@@ -108,6 +110,51 @@ pub(crate) async fn perform_switch(
     };
     let client = &mut io.client;
     let services = ctx.services;
+    let session = &ctx.session;
+
+    // Covers the approved limbo release too, which skips the pre-connect event.
+    let admission = match services
+        .admission_service
+        .authorize(
+            session,
+            &destination.server,
+            &destination.config,
+            &services.domain_router,
+            session.shutdown_token(),
+            admission_stage,
+        )
+        .await
+    {
+        Ok(Authorization::Admitted(admission)) => admission,
+        Ok(Authorization::Hold {
+            namespace,
+            handler,
+            authenticated_uuid,
+        }) => {
+            let handler_ref = match services
+                .limbo_handler_registry
+                .get_owned(&handler, &namespace)
+            {
+                Ok(handler) => handler,
+                Err(error) => {
+                    tracing::warn!(%namespace, %handler, %error, "admission limbo handler is unavailable");
+                    return Ok(SwitchResult::Denied(Component::text(
+                        infrarust_api::limbo::handler::HANDLER_UNAVAILABLE,
+                    )));
+                }
+            };
+            return Ok(SwitchResult::Limbo(LimboEntry {
+                handlers: vec![handler_ref],
+                context: AdmissionService::hold_context(
+                    namespace,
+                    handler,
+                    destination.server,
+                    authenticated_uuid,
+                ),
+            }));
+        }
+        Err(reason) => return Ok(SwitchResult::Denied(reason)),
+    };
 
     match wake(
         services,
@@ -132,6 +179,15 @@ pub(crate) async fn perform_switch(
         services.pending_backends.as_ref(),
         services.backend_health.as_ref(),
     );
+
+    // This is the admission commit point: no asynchronous work occurs between
+    // checking the current route/provider and starting the connect.
+    if let Err(reason) = services
+        .admission_service
+        .confirm(&admission, &services.domain_router)
+    {
+        return Ok(SwitchResult::Denied(reason));
+    }
 
     let new_backend = match connect_backend(
         ctx,

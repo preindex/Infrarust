@@ -9,6 +9,7 @@ pub use infrarust_api::loader::PluginContextFactory;
 use super::context::{HostRegistries, PluginContextImpl};
 use super::manager::PluginServices;
 use super::service_registry::ServiceRegistryImpl;
+use crate::admission::AdmissionService;
 use crate::ban::BanManager;
 use crate::limbo::registry::LimboHandlerRegistry;
 use crate::permissions::PermissionService;
@@ -30,6 +31,7 @@ pub struct PluginContextFactoryImpl {
     plugin_configs: HashMap<String, PluginPermissions>,
     contexts: Mutex<HashMap<String, Weak<PluginContextImpl>>>,
     ban_manager: Option<Arc<BanManager>>,
+    admission_service: Arc<AdmissionService>,
     permissions: Arc<PermissionService>,
     limbo_handlers: Arc<LimboHandlerRegistry>,
     service_registry: Arc<ServiceRegistryImpl>,
@@ -43,6 +45,7 @@ struct Messaging {
 
 pub(crate) struct HostWiring {
     pub(crate) ban_manager: Arc<BanManager>,
+    pub(crate) admission_service: Arc<AdmissionService>,
     pub(crate) permissions: Arc<PermissionService>,
     pub(crate) limbo_handlers: Arc<LimboHandlerRegistry>,
     pub(crate) channels: Arc<PluginMessaging>,
@@ -57,6 +60,7 @@ impl PluginContextFactoryImpl {
     ) -> Self {
         let HostWiring {
             ban_manager,
+            admission_service,
             permissions,
             limbo_handlers,
             channels,
@@ -70,6 +74,7 @@ impl PluginContextFactoryImpl {
             plugin_configs,
             contexts: Mutex::new(HashMap::new()),
             ban_manager: Some(ban_manager),
+            admission_service,
             permissions,
             limbo_handlers,
             service_registry,
@@ -90,6 +95,7 @@ impl PluginContextFactoryImpl {
             plugin_configs,
             contexts: Mutex::new(HashMap::new()),
             ban_manager: None,
+            admission_service: Arc::new(AdmissionService::default()),
             permissions: Arc::new(PermissionService::new_sync(&Default::default())),
             limbo_handlers: Arc::new(LimboHandlerRegistry::new()),
             service_registry,
@@ -105,6 +111,14 @@ impl PluginContextFactoryImpl {
     #[must_use]
     pub fn with_ban_manager(mut self, bans: Arc<BanManager>) -> Self {
         self.ban_manager = Some(bans);
+        self
+    }
+
+    /// Shares the proxy admission service so registrations reach session paths.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_admission_service(mut self, service: Arc<AdmissionService>) -> Self {
+        self.admission_service = service;
         self
     }
 
@@ -124,6 +138,7 @@ impl PluginContextFactoryImpl {
         };
         HostRegistries {
             ban_manager: self.ban_manager.clone(),
+            admission_service: Arc::clone(&self.admission_service),
             permissions: Arc::clone(&self.permissions),
             limbo_handlers: Arc::clone(&self.limbo_handlers),
             services: Arc::clone(&self.service_registry),

@@ -1,5 +1,6 @@
 //! Unified session loop for intercepted proxy modes.
 
+use infrarust_api::services::AdmissionStage;
 use std::sync::Arc;
 
 use infrarust_api::event::ResultedEvent;
@@ -170,7 +171,14 @@ impl SessionLoop<'_, '_> {
             server: target.clone(),
             cause,
         };
-        let action = switch(ctx, self.io, &self.server, request).await;
+        let action = switch(
+            ctx,
+            self.io,
+            &self.server,
+            request,
+            AdmissionStage::ServerSwitch,
+        )
+        .await;
         ctx.session
             .settle_connect(&target, &connection_result(ctx, &action));
         match action {
@@ -259,7 +267,14 @@ impl SessionLoop<'_, '_> {
                 ProxyLoopOutcome::Shutdown
             }
             LimboExit::Completed => {
-                return self.leave_limbo(self.server.clone(), entry).await;
+                let target = match &entry.context {
+                    LimboEntryContext::InitialConnection { target_server }
+                    | LimboEntryContext::AdmissionGuard { target_server, .. } => {
+                        target_server.clone()
+                    }
+                    _ => self.server.clone(),
+                };
+                return self.leave_limbo(target, entry).await;
             }
             LimboExit::Switch(target) => return self.leave_limbo(target, entry).await,
             LimboExit::SendToLimbo(handler_names) => {
@@ -282,9 +297,15 @@ impl SessionLoop<'_, '_> {
             _ => None,
         };
         let from_initial = gate_target.is_some();
+        let admission_hold = matches!(&entry.context, LimboEntryContext::AdmissionGuard { .. });
+        let admission_stage = if admission_hold {
+            AdmissionStage::AfterHold
+        } else {
+            AdmissionStage::ServerSwitch
+        };
         let requested = target.clone();
         let target = self.pending.release(target, gate_target);
-        let action = switch(ctx, self.io, &self.server, target).await;
+        let action = switch(ctx, self.io, &self.server, target, admission_stage).await;
         ctx.session
             .settle_connect(&requested, &connection_result(ctx, &action));
         match action {
@@ -293,10 +314,12 @@ impl SessionLoop<'_, '_> {
                 CoreError::InvalidState("a limbo exit kept no server to join"),
             )),
             SwitchResult::Limbo(next) => {
-                if from_initial || next.handlers.is_empty() {
-                    if from_initial {
+                let next_admission_hold =
+                    matches!(&next.context, LimboEntryContext::AdmissionGuard { .. });
+                if (from_initial && !next_admission_hold) || next.handlers.is_empty() {
+                    if from_initial && !next_admission_hold {
                         tracing::warn!(
-                            "skipping re-entry into limbo after initial connection gate"
+                            "skipping limbo re-entry after initial connection, except for admission guard holds"
                         );
                     }
                     return Transition::End(ProxyLoopOutcome::Error(CoreError::InvalidState(
@@ -451,8 +474,9 @@ async fn switch(
     io: &mut SessionIo,
     current_server: &ServerId,
     target: SwitchTarget,
+    admission_stage: AdmissionStage,
 ) -> SwitchResult {
-    crate::session::server_switch::perform_switch(ctx, io, current_server, target)
+    crate::session::server_switch::perform_switch(ctx, io, current_server, target, admission_stage)
         .await
         .unwrap_or_else(SwitchResult::Error)
 }
@@ -494,7 +518,15 @@ async fn settle(
                     server: target,
                     cause: ConnectCause::KickRedirect,
                 };
-                match switch(ctx, io, current_server, request).await {
+                match switch(
+                    ctx,
+                    io,
+                    current_server,
+                    request,
+                    AdmissionStage::ServerSwitch,
+                )
+                .await
+                {
                     SwitchResult::Backend(backend, server) => {
                         return Transition::Backend(backend, server);
                     }

@@ -12,6 +12,7 @@ use infrarust_api::types::{Component, ServerId};
 use infrarust_protocol::version::{ConnectionState, ProtocolVersion};
 
 use super::session_loop::{ConnectionMode, Initial, LimboEntry, Pending};
+use crate::admission::{AdmissionService, Authorization};
 use crate::error::CoreError;
 use crate::forwarding::ForwardingHandler;
 use crate::loadbalancer::PendingTicket;
@@ -26,6 +27,7 @@ use crate::session::kick::Kick;
 use crate::session::server_join::{ServerJoin, pre_connect};
 use crate::session::server_switch::validation;
 use crate::session::wake::{WakeFailure, wake};
+use infrarust_api::services::AdmissionStage;
 
 pub(crate) enum InitialMode {
     Connected(Box<Initial>),
@@ -278,6 +280,51 @@ async fn connect_or_kick(
     let player = &ctx.session;
     let server_config = &routing.server_config;
 
+    let admission = match services
+        .admission_service
+        .authorize(
+            player,
+            server,
+            server_config,
+            &services.domain_router,
+            player.shutdown_token(),
+            AdmissionStage::InitialConnection,
+        )
+        .await
+    {
+        Ok(Authorization::Admitted(admission)) => admission,
+        Ok(Authorization::Hold {
+            namespace,
+            handler,
+            authenticated_uuid,
+        }) => {
+            let handler_ref = match services
+                .limbo_handler_registry
+                .get_owned(&handler, &namespace)
+            {
+                Ok(handler) => handler,
+                Err(error) => {
+                    tracing::warn!(%namespace, %handler, %error, "admission limbo handler is unavailable");
+                    return Err(
+                        kick(ctx, &mut io.client, Component::text(HANDLER_UNAVAILABLE)).await,
+                    );
+                }
+            };
+            prepare_client_for_limbo(ctx, io, server).await?;
+            let entry = LimboEntry {
+                handlers: vec![handler_ref],
+                context: AdmissionService::hold_context(
+                    namespace,
+                    handler,
+                    server.clone(),
+                    authenticated_uuid,
+                ),
+            };
+            return Ok((ConnectionMode::Limbo(entry), Pending::nothing()));
+        }
+        Err(reason) => return Err(kick(ctx, &mut io.client, reason).await),
+    };
+
     let warmed = match wake(
         services,
         server_config,
@@ -304,6 +351,14 @@ async fn connect_or_kick(
     let backend_targets = warmed.as_ref().or(backend_targets);
 
     let mut join = ServerJoin::new(player, server.clone());
+    // This is the admission commit point: no asynchronous work occurs between
+    // checking the current route/provider and starting the connect.
+    if let Err(reason) = services
+        .admission_service
+        .confirm(&admission, &services.domain_router)
+    {
+        return Err(kick(ctx, &mut io.client, reason).await);
+    }
     let connected = match services.resolve_forwarding_handler(server_config) {
         Ok(forwarding_handler) => {
             let client = io.client.state();

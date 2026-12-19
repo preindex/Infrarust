@@ -97,6 +97,8 @@ With `replay` off the target only gets `prefix` and then whatever the client sen
 
 ### Bans
 
+Servers protected by an admission guard cannot be reached through a handoff. `Route`, `Server` and `ServerPort` are refused when their source or target is protected, and stale route configurations are refused before connecting. When any admission-guarded server is configured, explicit `Address` targets are refused because they do not carry a server identity the proxy can check. This applies to raw claims too, which run before route resolution.
+
 A handoff skips the login, so the proxy checks the client's address against the IP and range bans before it relays one, at every level. A login claim also has the name from the Login Start, which is checked against the name bans. The proxy asks the ban provider at the `PreAuth` stage with the address, and the name for a login claim (never a UUID: UUID bans do not apply to a handoff), and a provider that cannot answer refuses the handoff, as it refuses a login. A refused connection posts a `ConnectionRejectedEvent` with the reason `ip_banned`, or `banned` for a name ban or when the provider could not answer, and the virtual host once the handshake was read. What the client gets mirrors the normal path:
 
 | Level | Checked | A refused client gets |

@@ -4,6 +4,10 @@
 //! configuration providers (file, docker), server routing, status handling, authentication,
 //! ban management, and the event bus system.
 
+#[cfg(not(feature = "test-support"))]
+pub(crate) mod admission;
+#[cfg(feature = "test-support")]
+pub mod admission;
 pub(crate) mod api_convert;
 #[cfg(not(feature = "test-support"))]
 pub(crate) mod auth;

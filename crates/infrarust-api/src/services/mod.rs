@@ -3,6 +3,7 @@
 //! All service traits are **sealed** — only the proxy implements them.
 //! Plugins access services through the [`PluginContext`](crate::plugin::PluginContext).
 
+pub mod admission_guard;
 pub mod ban_service;
 pub mod config_service;
 pub mod load_balancer;
@@ -14,6 +15,10 @@ pub mod scheduler;
 pub mod server_manager;
 pub mod service_registry;
 
+pub use admission_guard::{
+    AdmissionDecision, AdmissionGuard, AdmissionPolicy, AdmissionRequest, AdmissionRequirements,
+    AdmissionStage,
+};
 pub use ban_service::{
     BanEntry, BanFeatures, BanPage, BanProvider, BanQuery, BanRequest, BanService, BanSource,
     BanTarget, BanVerdict, IpNet, LoginAttempt, LoginStage, UnbanRequest,
