@@ -35,6 +35,8 @@ COPY --from=frontend-builder /frontend/.output/public/ \
 ENV OPENSSL_STATIC=1
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 
+ARG INFRARUST_FEATURES=docker,default-plugins,plugin-svc
+
 # Enable the native SVC plugin for the packaged image; standalone builds opt in separately.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -54,9 +56,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
             echo "Unsupported architecture: $ARCH" && exit 1 \
             ;; \
     esac && \
-    echo "Building for target: $TARGET on architecture: $ARCH" && \
+    echo "Building for target: $TARGET on architecture: $ARCH with features: ${INFRARUST_FEATURES}" && \
     rustup target add "$TARGET" && \
-    cargo build --release --target "$TARGET" -p infrarust --features "docker,default-plugins,plugin-svc" && \
+    cargo build --release --target "$TARGET" -p infrarust --features "${INFRARUST_FEATURES}" && \
     cp "target/$TARGET/release/infrarust" /usr/local/bin/infrarust && \
     echo "Build completed successfully"
 
