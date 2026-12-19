@@ -53,6 +53,24 @@ pub struct PluginMetadata {
     pub description: Option<String>,
     /// Other plugins this plugin depends on.
     pub dependencies: Vec<PluginDependency>,
+    /// Optional read-only dashboard exposed by the authenticated admin API.
+    pub admin_page: Option<PluginAdminPage>,
+}
+
+/// Minimal declaration for a plugin-owned read-only dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginAdminPage {
+    pub slug: String,
+    pub title: String,
+}
+
+impl PluginAdminPage {
+    pub fn new(slug: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            slug: slug.into(),
+            title: title.into(),
+        }
+    }
 }
 
 /// Tracks the lifecycle state of a plugin.
@@ -304,6 +322,11 @@ pub trait Plugin: Send + Sync {
     fn runtime_status(&self) -> Option<PluginRuntimeStatus> {
         None
     }
+
+    /// Returns the current data for this plugin's read-only admin dashboard.
+    fn admin_data<'a>(&'a self) -> BoxFuture<'a, Result<serde_json::Value, PluginError>> {
+        Box::pin(async { Err(PluginError::from("plugin dashboard data is unavailable")) })
+    }
 }
 
 impl PluginMetadata {
@@ -315,6 +338,7 @@ impl PluginMetadata {
             authors: vec![],
             description: None,
             dependencies: vec![],
+            admin_page: None,
         }
     }
 

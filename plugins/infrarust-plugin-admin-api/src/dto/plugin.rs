@@ -14,6 +14,8 @@ pub struct PluginResponse {
     pub state: String,
     pub dependencies: Vec<PluginDependencyResponse>,
     pub runtime: Option<PluginRuntimeResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_page: Option<PluginAdminPageResponse>,
 }
 
 impl PluginResponse {
@@ -21,6 +23,10 @@ impl PluginResponse {
         let state = info.state.as_str().to_string();
         let runtime = info.runtime.map(PluginRuntimeResponse::from_status);
         let meta = info.metadata;
+        let admin_page = meta.admin_page.map(|page| PluginAdminPageResponse {
+            slug: page.slug,
+            title: page.title,
+        });
         Self {
             id: meta.id,
             name: meta.name,
@@ -37,8 +43,15 @@ impl PluginResponse {
                 })
                 .collect(),
             runtime,
+            admin_page,
         }
     }
+}
+
+#[derive(Serialize)]
+pub struct PluginAdminPageResponse {
+    pub slug: String,
+    pub title: String,
 }
 
 #[derive(Serialize)]

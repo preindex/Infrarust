@@ -136,5 +136,14 @@ const faultAge = computed(() => {
       <p v-else class="text-sm text-[var(--ir-text-muted)]">No dependencies declared.</p>
     </div>
 
+    <NuxtLink
+      v-if="plugin?.admin_page"
+      :to="`/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(plugin.admin_page.slug)}`"
+      class="glass-pane glass-pane-interactive p-4"
+    >
+      <h3 class="font-semibold">{{ plugin.admin_page.title }}</h3>
+      <p class="mt-1 text-sm text-[var(--ir-text-muted)]">Open the plugin dashboard</p>
+    </NuxtLink>
+
   </div>
 </template>

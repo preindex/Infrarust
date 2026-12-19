@@ -178,6 +178,16 @@ impl LinkBook {
         records
     }
 
+    pub async fn link_count(&self) -> usize {
+        self.book.lock().await.by_uuid.len()
+    }
+
+    pub async fn pending_count(&self) -> usize {
+        let mut book = self.book.lock().await;
+        book.prune_expired(Instant::now());
+        book.pending_by_uuid.len()
+    }
+
     /// Waits for the pending code for `uuid` to become a persisted link.
     ///
     /// Registering the notification before reading the link table prevents a

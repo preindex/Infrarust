@@ -150,6 +150,7 @@ const PROTECTED_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/health/backends"),
     ("GET", "/api/v1/plugins"),
     ("GET", "/api/v1/plugins/test"),
+    ("GET", "/api/v1/plugins/test/admin/data"),
     ("GET", "/api/v1/stats"),
     ("GET", "/api/v1/events/recent"),
     ("GET", "/api/v1/config/providers"),

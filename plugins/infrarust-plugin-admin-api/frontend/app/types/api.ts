@@ -288,6 +288,7 @@ export interface PluginDto {
   state: string;
   dependencies: Array<{ id: string; optional: boolean }>;
   runtime: PluginRuntimeDto | null;
+  admin_page?: { slug: string; title: string };
 }
 
 // ── Activity ──

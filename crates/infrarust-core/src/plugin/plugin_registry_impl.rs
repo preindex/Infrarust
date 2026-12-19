@@ -67,6 +67,25 @@ impl PluginRegistry for PluginRegistryImpl {
             .find(|entry| entry.metadata.id == id)
             .map(Entry::info)
     }
+
+    fn plugin_admin_data<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> infrarust_api::BoxFuture<'a, Result<serde_json::Value, infrarust_api::error::PluginError>>
+    {
+        let plugin = read(&self.data)
+            .iter()
+            .find(|entry| entry.metadata.id == id)
+            .and_then(|entry| entry.plugin.upgrade());
+        Box::pin(async move {
+            let plugin = plugin.ok_or_else(|| {
+                infrarust_api::error::PluginError::Service(
+                    infrarust_api::error::ServiceError::NotFound(format!("plugin '{id}'")),
+                )
+            })?;
+            plugin.admin_data().await
+        })
+    }
 }
 
 #[cfg(test)]
@@ -86,6 +105,25 @@ mod tests {
     struct Supervised(PluginRuntimeStatus);
 
     struct Native;
+
+    struct Dashboard;
+
+    impl Plugin for Dashboard {
+        fn metadata(&self) -> PluginMetadata {
+            PluginMetadata::new("dashboard", "Dashboard", "1.0.0")
+        }
+
+        fn on_enable<'a>(
+            &'a self,
+            _ctx: &'a dyn PluginContext,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn admin_data<'a>(&'a self) -> BoxFuture<'a, Result<serde_json::Value, PluginError>> {
+            Box::pin(async { Ok(serde_json::json!({ "ready": true })) })
+        }
+    }
 
     impl Plugin for Native {
         fn metadata(&self) -> PluginMetadata {
@@ -154,5 +192,18 @@ mod tests {
         registry.insert_enabled(&plugin.metadata(), &plugin);
         drop(plugin);
         assert_eq!(registry.plugin_info("supervised").unwrap().runtime, None);
+    }
+
+    #[tokio::test]
+    async fn dashboard_data_is_dispatched_to_the_live_plugin() {
+        let registry = PluginRegistryImpl::new();
+        let plugin: Arc<dyn Plugin> = Arc::new(Dashboard);
+        registry.insert_enabled(&plugin.metadata(), &plugin);
+        assert_eq!(
+            registry.plugin_admin_data("dashboard").await.unwrap(),
+            serde_json::json!({"ready": true})
+        );
+        drop(plugin);
+        assert!(registry.plugin_admin_data("dashboard").await.is_err());
     }
 }

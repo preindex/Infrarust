@@ -100,6 +100,8 @@ When the limit is exceeded, the API returns `429 Too Many Requests` with a `Retr
 
 ## API reference
 
+Plugins can declare an optional read-only dashboard in their metadata and return its current JSON data. The authenticated web UI links it from the plugin detail page and loads `GET /api/v1/plugins/{id}/admin/data`; the response is limited to 1 MiB. Plugins without a declared dashboard have no dashboard endpoint.
+
 All responses follow a consistent format:
 
 ::: code-group

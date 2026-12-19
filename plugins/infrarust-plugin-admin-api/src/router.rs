@@ -74,6 +74,10 @@ pub fn build_router(state: Arc<ApiState>, enable_webui: bool) -> Router {
         .route("/api/v1/health/backends", get(handlers::backends::list_all))
         .route("/api/v1/plugins", get(handlers::plugins::list))
         .route("/api/v1/plugins/{id}", get(handlers::plugins::get))
+        .route(
+            "/api/v1/plugins/{id}/admin/data",
+            get(handlers::plugins::admin_data),
+        )
         .route("/api/v1/stats", get(handlers::stats::overview))
         .route("/api/v1/events/recent", get(handlers::events::recent))
         .route(

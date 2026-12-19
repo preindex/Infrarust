@@ -25,8 +25,8 @@ pub use crate::events::*;
 
 // Plugin lifecycle
 pub use crate::plugin::{
-    Plugin, PluginContext, PluginDependency, PluginHealth, PluginMetadata, PluginRuntimeStatus,
-    PluginState,
+    Plugin, PluginAdminPage, PluginContext, PluginDependency, PluginHealth, PluginMetadata,
+    PluginRuntimeStatus, PluginState,
 };
 
 // Player
