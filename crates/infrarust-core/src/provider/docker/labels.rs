@@ -1,9 +1,7 @@
 //! Docker label parsing and address resolution.
 //!
-//! Converts Docker labels (`infrarust.*`) to `ServerConfig` and resolves
-//! container network addresses. Standalone containers accept the original
-//! key set; swarm service labels accept the wider set documented on
-//! [`service_labels_to_server_config`].
+//! Converts Docker container labels (`infrarust.*`) to `ServerConfig`
+//! and resolves container network addresses.
 
 use std::collections::HashMap;
 
@@ -11,9 +9,11 @@ use bollard::models::ContainerInspectResponse;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
+use wildmatch::WildMatch;
 
 use infrarust_config::{
-    BalanceStrategy, DomainRewrite, ForwardingMode, ProxyMode, ServerAddress, ServerConfig,
+    BalanceStrategy, DockerProviderConfig, DomainRewrite, ForwardingMode, ProxyMode, ServerAddress,
+    ServerConfig,
 };
 
 /// MOTD states accepted as `infrarust.motd.<state>.*` on swarm services.
@@ -37,13 +37,12 @@ enum LabelScope {
 
 /// Converts Docker container labels to a `ServerConfig`.
 ///
-/// Only the original container key set is read, so standalone container
-/// discovery behaves exactly as before.
+/// Only the original container key set is read.
 pub fn labels_to_server_config(
     container_name: &str,
     labels: &HashMap<String, String>,
     address: &str,
-) -> ServerConfig {
+) -> Result<ServerConfig, toml::de::Error> {
     build_server_config(container_name, labels, address, LabelScope::Container)
 }
 
@@ -62,24 +61,28 @@ pub fn labels_to_server_config(
 /// Invalid values are logged and ignored one key at a time. Secrets are never
 /// read from labels: server-manager credentials and favicon payloads are not
 /// mapped.
+///
+/// # Errors
+///
+/// Returns the TOML error when the assembled table is not a valid config.
 pub fn service_labels_to_server_config(
     service_name: &str,
     labels: &HashMap<String, String>,
     address: &str,
-) -> ServerConfig {
+) -> Result<ServerConfig, toml::de::Error> {
     build_server_config(service_name, labels, address, LabelScope::Service)
 }
 
 fn build_server_config(
-    default_id: &str,
+    container_name: &str,
     labels: &HashMap<String, String>,
     address: &str,
     scope: LabelScope,
-) -> ServerConfig {
+) -> Result<ServerConfig, toml::de::Error> {
     let domains = labels
         .get("infrarust.domains")
         .map(|d| d.split(',').map(|s| s.trim().to_string()).collect())
-        .unwrap_or_else(|| vec![format!("{default_id}.docker.local")]);
+        .unwrap_or_else(|| vec![format!("{container_name}.docker.local")]);
 
     let proxy_mode = labels
         .get("infrarust.proxy_mode")
@@ -93,9 +96,6 @@ fn build_server_config(
         })
         .unwrap_or(ProxyMode::Passthrough);
 
-    let name = labels.get("infrarust.name").cloned();
-    let network = labels.get("infrarust.network").cloned();
-
     let send_proxy_protocol = labels
         .get("infrarust.send_proxy_protocol")
         .map(|v| v == "true" || v == "1")
@@ -106,75 +106,123 @@ fn build_server_config(
         port: infrarust_config::DEFAULT_MC_PORT,
     });
 
-    // Deserializing through a toml::Table (instead of a struct literal) keeps
-    // serde defaults for all unset fields and escapes label values correctly.
-    let built = (|| -> Result<ServerConfig, Box<dyn std::error::Error>> {
-        let mut table = Table::new();
-        table.insert("id".into(), Value::String(default_id.to_string()));
-        table.insert(
-            "domains".into(),
-            Value::Array(domains.iter().cloned().map(Value::String).collect()),
-        );
-        table.insert(
-            "addresses".into(),
-            Value::Array(vec![Value::String(server_address.to_string())]),
-        );
-        table.insert("proxy_mode".into(), Value::try_from(proxy_mode)?);
-        table.insert(
-            "send_proxy_protocol".into(),
-            Value::Boolean(send_proxy_protocol),
-        );
-        if let Some(name) = &name {
-            table.insert("name".into(), Value::String(name.clone()));
+    let mut table = Table::new();
+    table.insert("id".into(), Value::String(container_name.to_string()));
+    table.insert(
+        "domains".into(),
+        Value::Array(domains.into_iter().map(Value::String).collect()),
+    );
+    table.insert(
+        "addresses".into(),
+        Value::Array(vec![Value::String(server_address.to_string())]),
+    );
+    table.insert(
+        "proxy_mode".into(),
+        Value::try_from(proxy_mode).map_err(serde::de::Error::custom)?,
+    );
+    table.insert(
+        "send_proxy_protocol".into(),
+        Value::Boolean(send_proxy_protocol),
+    );
+    for key in ["name", "network"] {
+        if let Some(value) = labels.get(&format!("infrarust.{key}")) {
+            table.insert(key.into(), Value::String(value.clone()));
         }
-        if let Some(network) = &network {
-            table.insert("network".into(), Value::String(network.clone()));
-        }
-        if let Some(text) = labels.get("infrarust.motd.text") {
-            let mut online = Table::new();
-            online.insert("text".into(), Value::String(text.clone()));
-            let mut motd = Table::new();
-            motd.insert("online".into(), Value::Table(online));
-            table.insert("motd".into(), Value::Table(motd));
-        }
-        if scope == LabelScope::Service {
-            insert_service_settings(&mut table, labels);
-        }
+    }
+    if let Some(text) = labels.get("infrarust.motd.text") {
+        let mut online = Table::new();
+        online.insert("text".into(), Value::String(text.clone()));
+        let mut motd = Table::new();
+        motd.insert("online".into(), Value::Table(online));
+        table.insert("motd".into(), Value::Table(motd));
+    }
 
-        Ok(table.try_into()?)
-    })();
+    if scope == LabelScope::Service {
+        insert_service_settings(&mut table, labels);
+    }
 
-    built.unwrap_or_else(|e| {
-        tracing::warn!(
-            container = %default_id,
-            error = %e,
-            "generated docker server config failed to parse, using minimal fallback"
-        );
-        // Manual fallback — less complete but functional
-        ServerConfig {
-            id: Some(default_id.to_string()),
-            name,
-            network,
-            domains,
-            addresses: vec![server_address.into()],
-            balance: Default::default(),
-            slow_start: None,
-            slow_start_aggression: 1.0,
-            active_health: None,
-            proxy_mode,
-            forwarding_mode: None,
-            send_proxy_protocol,
-            domain_rewrite: Default::default(),
-            motd: Default::default(),
-            server_manager: None,
-            timeouts: None,
-            max_players: 0,
-            ip_filter: None,
-            disconnect_message: None,
-            limbo_handlers: Vec::new(),
-            bungeecord_channel: false,
-        }
-    })
+    table.try_into()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ContainerRefused {
+    DomainsNotAllowed { allowing_line: String },
+    InvalidLabels(toml::de::Error),
+}
+
+/// Builds the config of a container under the `[docker]` policy.
+pub fn container_server_config(
+    policy: &DockerProviderConfig,
+    container_name: &str,
+    labels: &HashMap<String, String>,
+    address: &str,
+) -> Result<ServerConfig, ContainerRefused> {
+    let mut config = labels_to_server_config(container_name, labels, address)
+        .map_err(ContainerRefused::InvalidLabels)?;
+
+    let own_domain = format!("{container_name}.docker.local").to_lowercase();
+    let allowed: Vec<String> = policy
+        .allowed_domains
+        .iter()
+        .map(|domain| domain.to_lowercase())
+        .collect();
+    let mut refused: Vec<String> = config
+        .domains
+        .iter()
+        .map(|domain| domain.to_lowercase())
+        .filter(|domain| *domain != own_domain && !domain_allowed(&allowed, domain))
+        .collect();
+    if !refused.is_empty() {
+        refused.dedup();
+        return Err(ContainerRefused::DomainsNotAllowed {
+            allowing_line: format!("allowed_domains = {:?}", [allowed, refused].concat()),
+        });
+    }
+
+    if !(policy.inherit_forwarding && config.proxy_mode.is_intercepted()) {
+        config.forwarding_mode = Some(ForwardingMode::None);
+    }
+    Ok(config)
+}
+
+/// The warning owed when a container does not get the proxy-wide forwarding
+/// mode its operator may expect it to have.
+pub fn withheld_forwarding_warning(
+    policy: &DockerProviderConfig,
+    proxy_wide: &ForwardingMode,
+    container_name: &str,
+    config: &ServerConfig,
+) -> Option<String> {
+    if *proxy_wide == ForwardingMode::None {
+        return None;
+    }
+    match (
+        policy.inherit_forwarding,
+        config.proxy_mode.is_intercepted(),
+    ) {
+        (false, true) => Some(format!(
+            "container {container_name} and any other container on an intercepted proxy mode \
+             get no player forwarding, although [forwarding] selects {proxy_wide:?}: a backend \
+             that expects it rejects every player. To hand containers the mode and its secret, \
+             set inherit_forwarding = true in [docker]"
+        )),
+        (true, false) => Some(format!(
+            "container {container_name} and any other container on {:?} or another proxy mode \
+             that relays logins untouched get no player forwarding, although [docker] sets \
+             inherit_forwarding = true and [forwarding] selects {proxy_wide:?}: the proxy \
+             cannot vouch for a player it does not log in. Only containers labelled \
+             infrarust.proxy_mode=client_only or offline inherit the mode",
+            config.proxy_mode
+        )),
+        (false, false) | (true, true) => None,
+    }
+}
+
+fn domain_allowed(allowed: &[String], domain: &str) -> bool {
+    let is_pattern = domain.contains(['*', '?']);
+    allowed
+        .iter()
+        .any(|entry| entry == domain || (!is_pattern && WildMatch::new(entry).matches(domain)))
 }
 
 /// Adds the swarm-only keys to `table`. Each key is validated on its own so a
@@ -314,13 +362,12 @@ fn parse_u32(key: &str, raw: &str) -> Option<u32> {
 ///
 /// Priority:
 /// 1. Network IP from the preferred network (or first available)
-/// 2. Port bindings → `host_ip:host_port`
-/// 3. Container name as hostname
+/// 2. Ports the daemon published → `host_ip:host_port`
 pub fn resolve_container_address(
     info: &ContainerInspectResponse,
     preferred_network: Option<&str>,
     port: u16,
-) -> String {
+) -> Option<String> {
     // 1. Network IP
     if let Some(networks) = info
         .network_settings
@@ -333,44 +380,40 @@ pub fn resolve_container_address(
             && let Some(ip) = &net.ip_address
             && !ip.is_empty()
         {
-            return format!("{ip}:{port}");
+            return Some(format!("{ip}:{port}"));
         }
-        // Try any network
-        for net in networks.values() {
-            if let Some(ip) = &net.ip_address
-                && !ip.is_empty()
-            {
-                return format!("{ip}:{port}");
-            }
+        let first_by_name = networks
+            .iter()
+            .filter_map(|(name, net)| {
+                let ip = net.ip_address.as_deref().filter(|ip| !ip.is_empty())?;
+                Some((name, ip))
+            })
+            .min();
+        if let Some((_, ip)) = first_by_name {
+            return Some(format!("{ip}:{port}"));
         }
     }
 
-    // 2. Port bindings
-    if let Some(bindings) = info
-        .host_config
+    // 2. Published ports
+    if let Some(ports) = info
+        .network_settings
         .as_ref()
-        .and_then(|hc| hc.port_bindings.as_ref())
+        .and_then(|ns| ns.ports.as_ref())
     {
         let key = format!("{port}/tcp");
-        if let Some(Some(binding_list)) = bindings.get(&key)
+        if let Some(Some(binding_list)) = ports.get(&key)
             && let Some(binding) = binding_list.first()
+            && let Some(host_port) = binding.host_port.as_deref()
         {
-            let host_port = binding.host_port.as_deref().unwrap_or("25565");
             let host_ip = binding.host_ip.as_deref().unwrap_or("0.0.0.0");
             let actual_ip = if host_ip == "0.0.0.0" {
                 "127.0.0.1"
             } else {
                 host_ip
             };
-            return format!("{actual_ip}:{host_port}");
+            return Some(format!("{actual_ip}:{host_port}"));
         }
     }
 
-    // 3. Container name
-    let name = info
-        .name
-        .as_deref()
-        .unwrap_or("unknown")
-        .trim_start_matches('/');
-    format!("{name}:{port}")
+    None
 }

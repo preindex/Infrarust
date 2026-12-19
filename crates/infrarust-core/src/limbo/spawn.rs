@@ -13,14 +13,17 @@ use infrarust_protocol::packets::play::container_content::CSetContainerContent;
 use infrarust_protocol::packets::play::dimension::DimensionInfo;
 use infrarust_protocol::packets::play::game_event::{CGameEvent, START_WAITING_CHUNKS};
 use infrarust_protocol::packets::play::join_game::CJoinGame;
+use infrarust_protocol::packets::play::player_abilities::{
+    ABILITY_FLYING, CPlayerAbilities, DEFAULT_WALKING_SPEED,
+};
 use infrarust_protocol::packets::play::player_position::CSynchronizePlayerPosition;
 use infrarust_protocol::packets::play::spawn_position::CSetDefaultSpawnPosition;
 use infrarust_protocol::registry::PacketRegistry;
 use infrarust_protocol::version::ProtocolVersion;
 
 use crate::error::CoreError;
-use crate::player::packets::{encode_packet, respawn_frame};
 use crate::session::client_bridge::ClientBridge;
+use crate::util::packets::{encode_packet, respawn_frame};
 
 const LIMBO_DIMENSION_NAME: &str = "minecraft:the_end";
 const LIMBO_DIMENSION_ID: i32 = 2;
@@ -29,42 +32,77 @@ const LIMBO_PLAYER_ENTITY_ID: i32 = 1;
 const LIMBO_NUM_SECTIONS: usize = 16;
 const LIMBO_DIM: DimensionInfo = DimensionInfo::Legacy(1);
 
+#[derive(Clone, Copy)]
+enum Era {
+    Pre1_16,
+    Legacy,
+    Modern,
+}
+
+impl Era {
+    fn of(version: ProtocolVersion) -> Self {
+        if version.no_less_than(ProtocolVersion::V1_20_2) {
+            Self::Modern
+        } else if version.less_than(ProtocolVersion::V1_16) {
+            Self::Pre1_16
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
 pub(crate) async fn send_spawn_sequence(
     client: &mut ClientBridge,
     version: ProtocolVersion,
     registry: &PacketRegistry,
     needs_join_game: bool,
+    online_mode: bool,
 ) -> Result<(), CoreError> {
-    let is_modern = version.no_less_than(ProtocolVersion::V1_20_2);
-    let is_pre_1_16 = version.less_than(ProtocolVersion::V1_16);
-
-    if is_modern && needs_join_game {
-        send_modern_with_join(client, version, registry).await?;
-    } else if is_modern {
-        send_modern_switch(client, version, registry).await?;
-    } else if is_pre_1_16 && needs_join_game {
-        send_pre_1_16_with_join(client, version, registry).await?;
-    } else if is_pre_1_16 {
-        send_pre_1_16_switch(client, version, registry).await?;
-    } else if needs_join_game {
-        send_legacy_with_join(client, version, registry).await?;
-    } else {
-        send_legacy_switch(client, version, registry).await?;
+    let era = Era::of(version);
+    match (era, needs_join_game) {
+        (Era::Modern, true) => {
+            send_modern_with_join(client, version, registry, online_mode).await?;
+        }
+        (Era::Modern, false) => send_modern_switch(client, version, registry).await?,
+        (Era::Pre1_16, true) => {
+            send_pre_1_16_with_join(client, version, registry, online_mode).await?;
+        }
+        (Era::Pre1_16, false) => send_pre_1_16_switch(client, version, registry).await?,
+        (Era::Legacy, true) => {
+            send_legacy_with_join(client, version, registry, online_mode).await?;
+        }
+        (Era::Legacy, false) => send_legacy_switch(client, version, registry).await?,
     }
 
-    if !is_pre_1_16 {
-        send_clear_inventory(client, version, registry).await?;
+    match era {
+        Era::Pre1_16 => {}
+        Era::Legacy | Era::Modern => send_clear_inventory(client, version, registry).await?,
     }
 
-    Ok(())
+    send_frozen_abilities(client, version, registry).await
+}
+
+async fn send_frozen_abilities(
+    client: &mut ClientBridge,
+    version: ProtocolVersion,
+    registry: &PacketRegistry,
+) -> Result<(), CoreError> {
+    let abilities = CPlayerAbilities {
+        flags: ABILITY_FLYING,
+        flying_speed: 0.0,
+        walking_speed: DEFAULT_WALKING_SPEED,
+    };
+    let frame = encode_packet(&abilities, version, registry)?;
+    client.write_frame(&frame).await
 }
 
 async fn send_modern_with_join(
     client: &mut ClientBridge,
     version: ProtocolVersion,
     registry: &PacketRegistry,
+    online_mode: bool,
 ) -> Result<(), CoreError> {
-    send_join_game(client, version, registry).await?;
+    send_join_game(client, version, registry, online_mode).await?;
     send_spawn_position(client, version, registry).await?;
     send_player_position(client, version, registry).await?;
     send_modern_chunk_setup(client, version, registry).await
@@ -89,8 +127,9 @@ async fn send_pre_1_16_with_join(
     client: &mut ClientBridge,
     version: ProtocolVersion,
     registry: &PacketRegistry,
+    online_mode: bool,
 ) -> Result<(), CoreError> {
-    send_join_game(client, version, registry).await?;
+    send_join_game(client, version, registry, online_mode).await?;
     client
         .write_frame(&respawn_frame(
             &DimensionInfo::Legacy(0),
@@ -128,8 +167,9 @@ async fn send_legacy_with_join(
     client: &mut ClientBridge,
     version: ProtocolVersion,
     registry: &PacketRegistry,
+    online_mode: bool,
 ) -> Result<(), CoreError> {
-    send_join_game(client, version, registry).await?;
+    send_join_game(client, version, registry, online_mode).await?;
     send_player_position(client, version, registry).await?;
     send_chunk(client, version, registry).await
 }
@@ -163,8 +203,9 @@ async fn send_join_game(
     client: &mut ClientBridge,
     version: ProtocolVersion,
     registry: &PacketRegistry,
+    online_mode: bool,
 ) -> Result<(), CoreError> {
-    let join = build_limbo_join_game(version)?;
+    let join = build_limbo_join_game(version, online_mode)?;
     let frame = encode_packet(&join, version, registry)?;
     client.write_frame(&frame).await
 }
@@ -265,7 +306,10 @@ fn limbo_player_position(version: ProtocolVersion) -> CSynchronizePlayerPosition
     }
 }
 
-pub(crate) fn build_limbo_join_game(version: ProtocolVersion) -> Result<CJoinGame, CoreError> {
+pub(crate) fn build_limbo_join_game(
+    version: ProtocolVersion,
+    online_mode: bool,
+) -> Result<CJoinGame, CoreError> {
     if version.less_than(ProtocolVersion::V1_16) {
         let raw_payload = build_pre_1_16_join_game_payload(version)?;
         return Ok(CJoinGame {
@@ -304,7 +348,7 @@ pub(crate) fn build_limbo_join_game(version: ProtocolVersion) -> Result<CJoinGam
         dimension_type: LIMBO_DIMENSION_NAME.to_string(),
         portal_cooldown: 0,
         sea_level: 0, // End has no sea
-        online_mode: false,
+        online_mode,
         enforces_secure_chat: false,
         death_dimension: None,
         death_position: None,
@@ -460,9 +504,55 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    #[tokio::test]
+    async fn every_spawn_sequence_ends_by_freezing_the_player_in_flight() {
+        use infrarust_protocol::packets::play::respawn::CRespawn;
+
+        use crate::session::test_peer::client_pair;
+
+        for version in [
+            ProtocolVersion::V1_7_2,
+            ProtocolVersion::V1_8,
+            ProtocolVersion::V1_12_2,
+            ProtocolVersion::V1_13,
+            ProtocolVersion::V1_16,
+            ProtocolVersion::V1_20,
+            ProtocolVersion::V1_20_2,
+            ProtocolVersion::V1_21_11,
+            ProtocolVersion::V26_3,
+        ] {
+            for needs_join_game in [true, false] {
+                let (mut client, mut peer) = client_pair(version).await;
+                let registry = infrarust_protocol::build_default_registry();
+                send_spawn_sequence(&mut client, version, &registry, needs_join_game, false)
+                    .await
+                    .unwrap();
+                drop(client);
+
+                let mut frames = Vec::new();
+                while let Some(frame) = peer.recv().await {
+                    frames.push(frame.id);
+                }
+                let abilities = peer.id::<CPlayerAbilities>();
+                let world = [peer.id::<CJoinGame>(), peer.id::<CRespawn>()];
+                let case = format!("{version} join={needs_join_game}");
+
+                assert_eq!(frames.last(), Some(&abilities), "{case}");
+                assert_eq!(
+                    frames.iter().filter(|id| **id == abilities).count(),
+                    1,
+                    "{case}"
+                );
+                if let Some(last_world) = frames.iter().rposition(|id| world.contains(id)) {
+                    assert!(last_world < frames.len() - 1, "{case}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_pre_1_16_join_game_v1_7() {
-        let result = build_limbo_join_game(ProtocolVersion::V1_7_2);
+        let result = build_limbo_join_game(ProtocolVersion::V1_7_2, false);
         assert!(
             result.is_ok(),
             "JoinGame 1.7 should build: {:?}",
@@ -476,7 +566,7 @@ mod tests {
 
     #[test]
     fn test_pre_1_16_join_game_v1_8() {
-        let result = build_limbo_join_game(ProtocolVersion::V1_8);
+        let result = build_limbo_join_game(ProtocolVersion::V1_8, false);
         assert!(
             result.is_ok(),
             "JoinGame 1.8 should build: {:?}",
@@ -489,7 +579,7 @@ mod tests {
 
     #[test]
     fn test_pre_1_16_join_game_v1_9() {
-        let result = build_limbo_join_game(ProtocolVersion::V1_9);
+        let result = build_limbo_join_game(ProtocolVersion::V1_9, false);
         assert!(
             result.is_ok(),
             "JoinGame 1.9 should build: {:?}",
@@ -502,7 +592,7 @@ mod tests {
 
     #[test]
     fn test_pre_1_16_join_game_v1_14() {
-        let result = build_limbo_join_game(ProtocolVersion::V1_14);
+        let result = build_limbo_join_game(ProtocolVersion::V1_14, false);
         assert!(
             result.is_ok(),
             "JoinGame 1.14 should build: {:?}",
@@ -515,7 +605,7 @@ mod tests {
 
     #[test]
     fn test_pre_1_16_join_game_v1_15() {
-        let result = build_limbo_join_game(ProtocolVersion::V1_15);
+        let result = build_limbo_join_game(ProtocolVersion::V1_15, false);
         assert!(
             result.is_ok(),
             "JoinGame 1.15 should build: {:?}",
@@ -538,7 +628,7 @@ mod tests {
             ProtocolVersion::V1_19_4,
             ProtocolVersion::V1_20,
         ] {
-            let result = build_limbo_join_game(version);
+            let result = build_limbo_join_game(version, false);
             assert!(
                 result.is_ok(),
                 "version {:?} should succeed: {:?}",
@@ -563,7 +653,7 @@ mod tests {
             ProtocolVersion::V1_21_5,
             ProtocolVersion::V26_3,
         ] {
-            let result = build_limbo_join_game(version);
+            let result = build_limbo_join_game(version, false);
             assert!(
                 result.is_ok(),
                 "version {:?} should succeed: {:?}",

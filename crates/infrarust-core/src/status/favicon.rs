@@ -13,6 +13,8 @@ use infrarust_config::{MotdConfig, ServerConfig};
 use crate::error::CoreError;
 
 const DATA_URI_PREFIX: &str = "data:image/png;base64,";
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const MAX_FAVICON_BYTES: u64 = 64 * 1024;
 
 /// Loads a favicon value into a data URI string.
 ///
@@ -29,7 +31,7 @@ pub async fn load_favicon(value: &str) -> Result<String, CoreError> {
     }
 
     if is_file_path(value) {
-        let bytes = tokio::fs::read(value).await.map_err(|e| {
+        let bytes = read_png(value).await.map_err(|e| {
             std::io::Error::new(
                 e.kind(),
                 format!("failed to read favicon file '{value}': {e}"),
@@ -41,6 +43,28 @@ pub async fn load_favicon(value: &str) -> Result<String, CoreError> {
 
     // Treat as raw base64
     Ok(format!("{DATA_URI_PREFIX}{value}"))
+}
+
+async fn read_png(path: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind};
+    use tokio::io::AsyncReadExt;
+
+    if !tokio::fs::metadata(path).await?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(path)
+        .await?
+        .take(MAX_FAVICON_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_FAVICON_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "larger than 64 KiB"));
+    }
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(Error::new(ErrorKind::InvalidData, "not a PNG image"));
+    }
+    Ok(bytes)
 }
 
 /// Heuristic: if it contains a path separator or ends with an image extension,
@@ -63,8 +87,8 @@ fn is_file_path(value: &str) -> bool {
 ///
 /// Keyed by server id, with a global default fallback.
 pub struct FaviconCache {
-    by_server: DashMap<String, String>,
-    default: Option<String>,
+    by_server: DashMap<String, Arc<str>>,
+    default: Option<Arc<str>>,
 }
 
 impl FaviconCache {
@@ -83,7 +107,7 @@ impl FaviconCache {
             if let Some(favicon_value) = cfg.motd.online.as_ref().and_then(|m| m.favicon.as_ref()) {
                 match load_favicon(favicon_value).await {
                     Ok(data_uri) => {
-                        by_server.insert(id.clone(), data_uri);
+                        by_server.insert(id.clone(), Arc::from(data_uri));
                     }
                     Err(e) => {
                         tracing::warn!(server = %id, error = %e, "failed to load favicon");
@@ -97,7 +121,7 @@ impl FaviconCache {
             .and_then(|e| e.favicon.as_ref())
         {
             Some(val) => match load_favicon(val).await {
-                Ok(data_uri) => Some(data_uri),
+                Ok(data_uri) => Some(Arc::from(data_uri)),
                 Err(e) => {
                     tracing::warn!(error = %e, "failed to load default favicon");
                     None
@@ -125,7 +149,7 @@ impl FaviconCache {
             if let Some(favicon_value) = cfg.motd.online.as_ref().and_then(|m| m.favicon.as_ref()) {
                 match load_favicon(favicon_value).await {
                     Ok(data_uri) => {
-                        self.by_server.insert(id.clone(), data_uri);
+                        self.by_server.insert(id.clone(), Arc::from(data_uri));
                     }
                     Err(e) => {
                         tracing::warn!(server = %id, error = %e, "failed to load favicon on reload");
@@ -141,15 +165,19 @@ impl FaviconCache {
         Ok(())
     }
 
-    /// Returns the favicon for a server, falling back to the global default.
-    pub fn get(&self, server_id: &str) -> Option<String> {
-        if let Some(entry) = self.by_server.get(server_id) {
-            return Some(entry.value().clone());
-        }
-        self.default.clone()
+    #[cfg(feature = "test-support")]
+    pub fn get(&self, server_id: &str) -> Option<Arc<str>> {
+        self.server_favicon(server_id)
+            .or_else(|| self.default_favicon())
     }
 
-    pub fn default_favicon(&self) -> Option<String> {
+    pub fn server_favicon(&self, server_id: &str) -> Option<Arc<str>> {
+        self.by_server
+            .get(server_id)
+            .map(|entry| Arc::clone(entry.value()))
+    }
+
+    pub fn default_favicon(&self) -> Option<Arc<str>> {
         self.default.clone()
     }
 }
@@ -202,6 +230,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_is_not_a_png_is_never_read_into_the_favicon() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        tokio::fs::write(&path, b"forwarding-secret").await.unwrap();
+
+        let error = load_favicon(path.to_str().unwrap()).await.unwrap_err();
+        assert!(!error.to_string().contains("forwarding-secret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_png_larger_than_the_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.png");
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.resize(70 * 1024, 0);
+        tokio::fs::write(&path, bytes).await.unwrap();
+
+        assert!(load_favicon(path.to_str().unwrap()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = format!("{}/", dir.path().display());
+
+        assert!(load_favicon(&path).await.is_err());
+    }
+
+    #[tokio::test]
     async fn test_load_file_not_found() {
         let result = load_favicon("/nonexistent/path/icon.png").await;
         assert!(result.is_err());
@@ -211,11 +268,11 @@ mod tests {
     async fn test_favicon_cache_by_server() {
         let cache = FaviconCache {
             by_server: DashMap::new(),
-            default: Some("default_fav".to_string()),
+            default: Some(Arc::from("default_fav")),
         };
         cache
             .by_server
-            .insert("survival".to_string(), "survival_fav".to_string());
+            .insert("survival".to_string(), Arc::from("survival_fav"));
 
         assert_eq!(cache.get("survival").as_deref(), Some("survival_fav"));
     }
@@ -224,7 +281,7 @@ mod tests {
     async fn test_favicon_cache_default_fallback() {
         let cache = FaviconCache {
             by_server: DashMap::new(),
-            default: Some("default_fav".to_string()),
+            default: Some(Arc::from("default_fav")),
         };
 
         assert_eq!(cache.get("unknown").as_deref(), Some("default_fav"));

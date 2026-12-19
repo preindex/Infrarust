@@ -29,6 +29,8 @@ limbo_handlers = ["server_wake"]
 
 The plugin will not intercept connections for a server that doesn't list it here. A server config without a `[server_manager]` section is also passed through without any limbo hold.
 
+A managed server that does not list the plugin is still woken by the proxy when a player joins. Both paths obey the same [start throttle](../../guide/server-management#start-throttle), so repeated logins cannot restart a crashing server in a loop. A player who joins while the throttle holds the server back is kicked with the `failed_kick` message. If the provider fails to start the server, the player is kicked with the same message and the server becomes `Crashed`, which starts the throttle's wait.
+
 ## Server manager configuration
 
 The server manager is configured per-server in your server config file, not in the plugin config. You pick one of three provider types: `local`, `pterodactyl`, or `crafty`.
@@ -178,6 +180,7 @@ Each MOTD entry accepts these fields:
 | `text` | string | varies by state | MOTD text shown in the server list |
 | `favicon` | string | none | Path to a PNG, base64 string, or URL |
 | `version_name` | string | none | Custom version string in the server list |
+| `version_protocol` | integer | client's protocol | Protocol number shown in the server list |
 | `max_players` | integer | none | Max player count shown in the server list |
 
 If you don't configure a custom MOTD for a state, Infrarust falls back to built-in defaults: "Server sleeping - Connect to wake up!" for sleeping, "Server is starting..." for starting, "Server is stopping..." for stopping, and "Server unavailable" for crashed.

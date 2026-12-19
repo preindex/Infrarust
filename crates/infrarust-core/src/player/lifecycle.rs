@@ -8,8 +8,8 @@ use infrarust_api::types::Component;
 
 use super::PlayerSession;
 use crate::event_bus::EventBusImpl;
-use crate::services::ProxyServices;
-use crate::session::connection_registry::SessionGuard;
+use crate::registry::SessionGuard;
+use crate::server::ProxyServices;
 
 pub(crate) const REPLACED_REASON: &str = "You logged in from another location";
 
@@ -113,10 +113,7 @@ async fn finish(
 async fn displace_previous(services: &ProxyServices, session: &PlayerSession, deadline: Duration) {
     let uuid = session.profile().uuid;
     let give_up = tokio::time::Instant::now() + deadline;
-    while let Some(previous) = services.connection_registry.find_by_uuid(&uuid) {
-        if previous.id() == session.id() {
-            return;
-        }
+    while let Some(previous) = services.connection_registry.displaced_by(session) {
         tracing::info!(
             %uuid,
             username = %session.profile().username,
@@ -337,7 +334,7 @@ mod tests {
         assert_eq!(
             services
                 .connection_registry
-                .find_by_uuid(&offline_uuid("Steve"))
+                .get(&offline_uuid("Steve"))
                 .map(|p| p.id()),
             Some(PlayerId::new(2))
         );

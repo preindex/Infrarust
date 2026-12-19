@@ -14,19 +14,18 @@ use infrarust_api::services::ban_service::{
 use infrarust_api::services::providers::{ProviderKind, ProviderRejected};
 use infrarust_api::types::Component;
 use infrarust_core::auth::game_profile::offline_uuid;
-use infrarust_core::ban::storage::BanStorage;
 use infrarust_core::ban::{BAN_CHECK_UNAVAILABLE, FileBanStorage};
 use infrarust_core::console::ConsoleServices;
 use infrarust_core::console::commands::register_all;
 use infrarust_core::console::dispatcher::CommandDispatcher;
-use infrarust_core::console::output::CommandOutput;
-use infrarust_core::services::config_service::ConfigServiceImpl;
+use infrarust_core::console::output::{CommandOutput, OutputLine};
 use infrarust_test_harness::{
     BackendConn, ClientSession, ConnectionState, DEFAULT_TIMEOUT, EventKind, FakeBackend,
     ProtocolVersion, Recorder, ScriptedPlugin, ServerSpec, TestProxy,
 };
 use serde_json::json;
 use toml::{Table, Value};
+use uuid::Uuid;
 
 const T: Duration = DEFAULT_TIMEOUT;
 const VERSION: ProtocolVersion = ProtocolVersion(774);
@@ -245,24 +244,10 @@ async fn join(
 }
 
 fn console(proxy: &TestProxy) -> ConsoleServices {
-    let services = proxy.services();
-    let running = proxy.running().expect("the proxy is running");
-    ConsoleServices::new(
-        Arc::clone(&services.player_registry),
-        Arc::clone(&services.connection_registry),
-        Arc::clone(&services.ban_manager),
-        services.server_manager.clone(),
-        Arc::new(ConfigServiceImpl::new(
-            Arc::clone(&services.domain_router),
-            services.config_path.clone(),
-            Arc::clone(&services.config),
-        )),
-        Arc::clone(running.plugin_manager()),
-        Arc::clone(&services.permission_service),
-        Arc::clone(&services.command_manager),
-        proxy.shutdown_token().clone(),
-        running.start_time(),
-    )
+    proxy
+        .running()
+        .expect("the proxy is running")
+        .console_services()
 }
 
 async fn run_console(proxy: &TestProxy, line: &str) {
@@ -643,5 +628,125 @@ async fn console_bans_are_attributed_to_the_console() {
             .is_none()
     );
 
+    proxy.shutdown().await.unwrap();
+}
+
+fn warnings(output: &CommandOutput) -> Vec<&str> {
+    match output {
+        CommandOutput::Lines(lines) => lines
+            .iter()
+            .filter_map(|line| match line {
+                OutputLine::Warning(warning) => Some(warning.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_ban_warns_about_the_servers_the_proxy_does_not_authenticate() {
+    let backend = FakeBackend::builder().spawn().await.unwrap();
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::client_only("lobby").backend(backend.addr()))
+        .server(ServerSpec::passthrough("survival").backend(backend.addr()))
+        .server(ServerSpec::server_only("creative").backend(backend.addr()))
+        .start()
+        .await
+        .unwrap();
+    let services = console(&proxy);
+    let mut dispatcher = CommandDispatcher::new();
+    register_all(&mut dispatcher);
+
+    let player = dispatcher.dispatch("ban Griefer", &services).await;
+    let warned = warnings(&player);
+    assert_eq!(warned.len(), 1);
+    assert!(warned[0].contains("creative, survival"), "{warned:?}");
+    assert!(warned[0].contains("on the backend"), "{warned:?}");
+    assert!(!warned[0].contains("lobby"), "{warned:?}");
+
+    let address = dispatcher.dispatch("ban-ip 203.0.113.7", &services).await;
+    assert!(matches!(address, CommandOutput::Success(_)));
+
+    proxy.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_ban_warns_about_offline_servers_in_their_own_words() {
+    let backend = FakeBackend::builder().spawn().await.unwrap();
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::offline("lobby").backend(backend.addr()))
+        .server(ServerSpec::offline("arena").backend(backend.addr()))
+        .server(ServerSpec::passthrough("survival").backend(backend.addr()))
+        .start()
+        .await
+        .unwrap();
+    let services = console(&proxy);
+    let mut dispatcher = CommandDispatcher::new();
+    register_all(&mut dispatcher);
+
+    let player = dispatcher.dispatch("ban Griefer", &services).await;
+    let warned = warnings(&player);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(warned[0].contains("survival"), "{warned:?}");
+    assert!(!warned[0].contains("lobby"), "{warned:?}");
+    assert!(warned[1].contains("arena, lobby"), "{warned:?}");
+    assert!(warned[1].contains("another name"), "{warned:?}");
+    assert!(warned[1].contains("IP ban"), "{warned:?}");
+    assert!(!warned[1].contains("backend"), "{warned:?}");
+    assert!(!warned[1].contains("survival"), "{warned:?}");
+
+    let address = dispatcher.dispatch("ban-ip 203.0.113.7", &services).await;
+    assert!(matches!(address, CommandOutput::Success(_)));
+
+    proxy.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_ban_does_not_warn_when_the_proxy_verifies_every_player() {
+    let backend = FakeBackend::builder().spawn().await.unwrap();
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::client_only("lobby").backend(backend.addr()))
+        .start()
+        .await
+        .unwrap();
+    let services = console(&proxy);
+    let mut dispatcher = CommandDispatcher::new();
+    register_all(&mut dispatcher);
+
+    let output = dispatcher.dispatch("ban Griefer", &services).await;
+    assert!(matches!(output, CommandOutput::Success(_)));
+
+    proxy.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_uuid_ban_does_not_stop_a_passthrough_login_presenting_that_uuid() {
+    const BANNED: Uuid = Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef);
+    let backend = FakeBackend::builder().spawn().await.unwrap();
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::passthrough("lobby").backend(backend.addr()))
+        .start()
+        .await
+        .unwrap();
+    proxy
+        .services()
+        .ban_manager
+        .issue(BanRequest::new(BanTarget::Uuid(BANNED)))
+        .await
+        .unwrap();
+
+    let session = proxy
+        .client(VERSION)
+        .claimed_uuid(BANNED)
+        .login("Griefer")
+        .await
+        .unwrap()
+        .joined()
+        .unwrap();
+    let _conn = backend.next_connection(T).await.unwrap();
+    proxy.wait_for_player("Griefer", T).await.unwrap();
+
+    session.quit().await;
     proxy.shutdown().await.unwrap();
 }

@@ -16,10 +16,10 @@ The service traits a plugin receives (`Player`, `PlayerRegistry`, `BanService` a
 
 ```toml
 [dependencies]
-infrarust-api = "2.0.0-beta.4"
+infrarust-api = "2.0.0-beta.5"
 
 [dev-dependencies]
-infrarust-api = { version = "2.0.0-beta.4", features = ["test-util"] }
+infrarust-api = { version = "2.0.0-beta.5", features = ["test-util"] }
 ```
 
 Everything lives in `infrarust_api::test_util`:
@@ -174,7 +174,7 @@ let config = MockConfigService::new()
 
 ### MockServerManager, MockLoadBalancerService, MockPluginRegistry
 
-- `MockServerManager::new().with_server("lobby", ServerState::Online)` answers `get_state`; `set_state` changes it while the plugin runs, and `started()` and `stopped()` list the servers the plugin asked to start or stop.
+- `MockServerManager::new().with_server("lobby", ServerState::Online)` answers `get_state`; `set_state` changes it while the plugin runs, and `started()` and `stopped()` list the servers the plugin asked to start or stop. `wake` is recorded as a start, with no throttle.
 - `MockLoadBalancerService::new().with_server("lobby", "least_conn", addresses)` gives a server a pool of healthy backends; `set_status(&server, status)` changes one backend, and `set_drained` and `reset_backend` from the trait work on the pool.
 - `MockPluginRegistry::new().with_plugin(info)` answers `list_plugin_info`, `plugin_info` and `is_loaded` from the `PluginInfo` values you add.
 
@@ -223,7 +223,7 @@ The mocks above cover what a plugin receives. Tests that go through the proxy's 
 
 ```toml
 [dev-dependencies]
-infrarust-core = { version = "2.0.0-beta.4", features = ["test-support"] }
+infrarust-core = { version = "2.0.0-beta.5", features = ["test-support"] }
 ```
 
 | Item | What it gives you |

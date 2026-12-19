@@ -4,7 +4,6 @@ use crate::packets::{Packet, PacketMapping};
 use crate::version::{ConnectionState, Direction, ProtocolVersion};
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct CJoinGame {
     pub entity_id: i32,
     pub is_hardcore: bool,
@@ -61,6 +60,20 @@ impl Default for CJoinGame {
             death_position: None,
             raw_payload: None,
         }
+    }
+}
+
+impl CJoinGame {
+    pub fn online_mode_offset(
+        payload: &[u8],
+        version: ProtocolVersion,
+    ) -> ProtocolResult<Option<usize>> {
+        if version.less_than(ProtocolVersion::V26_2) {
+            return Ok(None);
+        }
+        let mut rest = payload;
+        Self::decode(&mut rest, version)?;
+        Ok(Some(payload.len() - rest.len() - 2))
     }
 }
 
@@ -157,11 +170,7 @@ fn decode_1_20_2_up(
     let (death_dimension, death_position) = super::common::decode_death_location(r)?;
     let (portal_cooldown, sea_level) = super::common::decode_world_info(r, version)?;
 
-    let online_mode = if version.no_less_than(ProtocolVersion::V26_3) {
-        r.read_bool()?
-    } else {
-        false
-    };
+    let online_mode = version.no_less_than(ProtocolVersion::V26_2) && r.read_bool()?;
     let enforces_secure_chat = if version.no_less_than(ProtocolVersion::V1_20_5) {
         r.read_bool()?
     } else {
@@ -230,7 +239,7 @@ fn encode_1_20_2_up(
     super::common::encode_death_location(w, pkt.death_dimension.as_deref(), pkt.death_position)?;
     super::common::encode_world_info(w, pkt.portal_cooldown, pkt.sea_level, version)?;
 
-    if version.no_less_than(ProtocolVersion::V26_3) {
+    if version.no_less_than(ProtocolVersion::V26_2) {
         w.write_bool(pkt.online_mode)?;
     }
     if version.no_less_than(ProtocolVersion::V1_20_5) {
@@ -283,6 +292,8 @@ mod tests {
         for (version, online_mode, enforces_secure_chat) in [
             (ProtocolVersion::V1_20_2, false, false),
             (ProtocolVersion::V1_21, false, true),
+            (ProtocolVersion::V26_1, false, true),
+            (ProtocolVersion::V26_2, true, true),
             (ProtocolVersion::V26_3, true, true),
         ] {
             let decoded = round_trip(&modern_fixture(), version);
@@ -305,6 +316,84 @@ mod tests {
             );
             assert!(decoded.raw_payload.is_none(), "{version}");
         }
+    }
+
+    #[test]
+    fn test_online_mode_precedes_enforces_secure_chat_from_26_2() {
+        let pkt = CJoinGame {
+            online_mode: true,
+            enforces_secure_chat: false,
+            ..modern_fixture()
+        };
+        let encode = |version| {
+            let mut buf = Vec::new();
+            pkt.encode(&mut buf, version).unwrap();
+            buf
+        };
+        let before = encode(ProtocolVersion::V26_1);
+        let after = encode(ProtocolVersion::V26_2);
+
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after[after.len() - 2..], [1, 0]);
+    }
+
+    #[test]
+    fn test_online_mode_offset_points_at_the_flag_from_26_2() {
+        for online_mode in [false, true] {
+            let pkt = CJoinGame {
+                online_mode,
+                enforces_secure_chat: !online_mode,
+                death_dimension: Some("minecraft:the_nether".to_string()),
+                death_position: Some(7),
+                ..modern_fixture()
+            };
+            let mut buf = Vec::new();
+            pkt.encode(&mut buf, ProtocolVersion::V26_3).unwrap();
+            buf.extend_from_slice(b"trailing");
+            let at = CJoinGame::online_mode_offset(&buf, ProtocolVersion::V26_3)
+                .unwrap()
+                .unwrap();
+            assert_eq!(buf[at], u8::from(online_mode));
+
+            buf[at] ^= 1;
+            let flipped = CJoinGame::decode(&mut buf.as_slice(), ProtocolVersion::V26_3).unwrap();
+            assert_eq!(flipped.online_mode, !online_mode);
+            assert_eq!(flipped.enforces_secure_chat, !online_mode);
+        }
+
+        let mut buf = Vec::new();
+        modern_fixture()
+            .encode(&mut buf, ProtocolVersion::V26_1)
+            .unwrap();
+        assert_eq!(
+            CJoinGame::online_mode_offset(&buf, ProtocolVersion::V26_1).unwrap(),
+            None
+        );
+        assert!(CJoinGame::online_mode_offset(&buf[..8], ProtocolVersion::V26_3).is_err());
+    }
+
+    #[test]
+    fn test_leaf_26_3_join_game_behind_velocity_decodes_to_the_last_byte() {
+        const CAPTURED: &str = "000002bb0003136d696e6563726166743a6f766572776f726c64146d696e6563726166743a7468655f6e6574686572116d696e6563726166743a7468655f656e6414060600010000136d696e6563726166743a6f766572776f726c642f6cca8b72902296010000010000c1ffffff0f0001";
+        let payload: Vec<u8> = (0..CAPTURED.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&CAPTURED[i..i + 2], 16).unwrap())
+            .collect();
+
+        let mut rest = payload.as_slice();
+        let join = CJoinGame::decode(&mut rest, ProtocolVersion::V26_3).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(join.entity_id, 699);
+        assert_eq!(join.level_names.len(), 3);
+        assert_eq!(join.level_name, "minecraft:overworld");
+        assert_eq!((join.gamemode, join.previous_gamemode), (1, -1));
+        assert_eq!(join.sea_level, -63);
+        assert!(!join.online_mode);
+        assert!(join.enforces_secure_chat);
+        assert_eq!(
+            CJoinGame::online_mode_offset(&payload, ProtocolVersion::V26_3).unwrap(),
+            Some(payload.len() - 2)
+        );
     }
 
     #[test]

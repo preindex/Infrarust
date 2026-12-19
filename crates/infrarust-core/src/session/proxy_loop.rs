@@ -7,7 +7,7 @@
 //!
 //! Codec filters are applied to every packet BEFORE the EventBus.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use infrarust_api::command::{CommandSource, Suggestion};
@@ -15,9 +15,10 @@ use infrarust_api::events::connection::ConnectCause;
 use infrarust_api::messaging::ChannelId;
 use infrarust_api::player::Player;
 use infrarust_api::types::{Component, ProtocolVersion as ApiVersion, RawPacket, ServerId};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
-use infrarust_protocol::codec::McBufReadExt;
+use infrarust_protocol::Packet;
 use infrarust_protocol::io::PacketFrame;
 use infrarust_protocol::packets::config::{
     CConfigDisconnect, CFinishConfig, SAcknowledgeFinishConfig,
@@ -37,43 +38,37 @@ use infrarust_protocol::packets::play::start_configuration::{
 use infrarust_protocol::packets::play::tab_complete::{
     CTabCompleteResponse, STabCompleteRequest, TabCompleteMatch,
 };
-use infrarust_protocol::registry::{DecodedPacket, PacketRegistry};
+use infrarust_protocol::registry::PacketRegistry;
 use infrarust_protocol::version::{ConnectionState, Direction, ProtocolVersion};
 
 use crate::error::CoreError;
 use crate::filter::codec_chain::{CODEC_FILTER_FAILED, CodecFilterChain, FilterResult};
 use crate::player::commands::CommandOutcome;
-use crate::player::packets::encode_for_state;
 use crate::player::{PlayerCommand, PlayerSession};
 use crate::plugin_messaging::channels::{self, MessageIds};
-use crate::services::ProxyServices;
+use crate::server::ProxyServices;
 use crate::services::command_manager::Prepared;
 use crate::session::backend_bridge::BackendBridge;
 use crate::session::client_bridge::ClientBridge;
 use crate::session::context::{SessionContext, SessionIo};
 use crate::session::frame_chain::FrameChain;
+use crate::session::framed_stream::{Cipher, FramedStream};
 use crate::session::kick::BackendKick;
 use crate::session::login_bridge::{LoginClock, read_timeout};
 use crate::session::login_messages::{LoginMessages, Routed};
 use crate::session::presentation;
 use crate::session::server_join::ServerJoin;
+use crate::util::packets::{announce_online_mode, encode_for_state};
 use crate::util::text::encode_text_component;
 
-/// Result of the proxy loop, determining what happens after the loop ends.
 #[derive(Debug)]
 pub enum ProxyLoopOutcome {
-    /// Client closed its connection — full cleanup.
     ClientDisconnected,
-    /// Backend closed its connection.
-    /// In Phase 2A: cleanup. In Phase 4+: server switch / limbo.
     BackendDisconnected {
         reason: Option<String>,
     },
-    /// Global proxy shutdown.
     Shutdown,
-    /// I/O or protocol error.
     Error(CoreError),
-    /// Server switch requested by plugin/command — handler should perform the switch.
     SwitchRequested {
         target: ServerId,
         cause: ConnectCause,
@@ -87,8 +82,8 @@ pub enum ProxyLoopOutcome {
     },
 }
 
+use super::chat_input::{ChatIds, decode_player_input};
 use super::chat_intercept::{ChatScope, intercept};
-use super::chat_utils::{ChatIds, decode_player_input};
 
 #[inline]
 fn frame_to_raw(frame: &PacketFrame) -> RawPacket {
@@ -114,12 +109,26 @@ struct HotIds {
     c_start_config: Option<i32>,
     s_ack_config: Option<i32>,
     s_login_answer: Option<i32>,
+    s_login_ack: Option<i32>,
+    s_finish_config_ack: Option<i32>,
+    c_set_compression: Option<i32>,
+    c_login_plugin_request: Option<i32>,
+    c_login_disconnect: Option<i32>,
+    c_config_disconnect: Option<i32>,
+    c_finish_config: Option<i32>,
 }
 
 impl HotIds {
     fn resolve(registry: &PacketRegistry, version: ProtocolVersion) -> Self {
         Self {
             s_login_answer: registry.get_packet_id::<SLoginPluginResponse>(version),
+            s_login_ack: registry.get_packet_id::<SLoginAcknowledged>(version),
+            s_finish_config_ack: registry.get_packet_id::<SAcknowledgeFinishConfig>(version),
+            c_set_compression: registry.get_packet_id::<CSetCompression>(version),
+            c_login_plugin_request: registry.get_packet_id::<CLoginPluginRequest>(version),
+            c_login_disconnect: registry.get_packet_id::<CLoginDisconnect>(version),
+            c_config_disconnect: registry.get_packet_id::<CConfigDisconnect>(version),
+            c_finish_config: registry.get_packet_id::<CFinishConfig>(version),
             s_chat_session: registry.get_packet_id::<SChatSessionUpdate>(version),
             s_tab_request: registry.get_packet_id::<STabCompleteRequest>(version),
             c_tab_response: registry.get_packet_id::<CTabCompleteResponse>(version),
@@ -144,12 +153,20 @@ impl HotIds {
         if !awaiting_join {
             return None;
         }
-        match backend.state {
+        match backend.state() {
             ConnectionState::Play if Some(frame.id) == self.c_join_game => Some(Milestone::Joined),
             ConnectionState::Login if Some(frame.id) == self.c_login_success => {
                 Some(Milestone::LoggedIn)
             }
             _ => None,
+        }
+    }
+
+    fn kicks(&self, frame: &PacketFrame, reading: ConnectionState) -> bool {
+        match reading {
+            ConnectionState::Login => Some(frame.id) == self.c_login_disconnect,
+            ConnectionState::Config => Some(frame.id) == self.c_config_disconnect,
+            _ => false,
         }
     }
 
@@ -165,9 +182,11 @@ enum Milestone {
 }
 
 const TRACKED_KEEPALIVES: usize = 8;
+const MAX_COMMAND_TREE_BYTES: usize = 1024 * 1024;
 
 struct LoopState {
     keepalives: VecDeque<(i64, Instant)>,
+    login_success_sent: bool,
     config_closing: bool,
     reconfiguring: bool,
     presentation_lost: bool,
@@ -177,13 +196,14 @@ impl LoopState {
     const fn new() -> Self {
         Self {
             keepalives: VecDeque::new(),
+            login_success_sent: false,
             config_closing: false,
             reconfiguring: false,
             presentation_lost: false,
         }
     }
 
-    const fn client_reading(client: &ClientBridge) -> ConnectionState {
+    fn client_reading(client: &ClientBridge) -> ConnectionState {
         if client.awaits_config_ack() {
             ConnectionState::Play
         } else {
@@ -191,16 +211,23 @@ impl LoopState {
         }
     }
 
-    const fn backend_reading(&self, backend: &BackendBridge) -> ConnectionState {
+    fn backend_reading(&self, backend: &BackendBridge) -> ConnectionState {
         if self.reconfiguring {
             ConnectionState::Config
         } else {
-            backend.state
+            backend.state()
+        }
+    }
+
+    const fn awaits_client_ack(&self, reading: ConnectionState) -> bool {
+        match reading {
+            ConnectionState::Login => self.login_success_sent,
+            ConnectionState::Config => self.config_closing,
+            _ => false,
         }
     }
 
     fn keepalive_sent(&mut self, frame: &PacketFrame, version: ProtocolVersion) {
-        use infrarust_protocol::packets::Packet;
         let Ok(keepalive) = CKeepAlive::decode(&mut frame.payload.as_ref(), version) else {
             return;
         };
@@ -216,7 +243,6 @@ impl LoopState {
         frame: &PacketFrame,
         version: ProtocolVersion,
     ) {
-        use infrarust_protocol::packets::Packet;
         let Ok(keepalive) = SKeepAlive::decode(&mut frame.payload.as_ref(), version) else {
             return;
         };
@@ -232,7 +258,7 @@ impl LoopState {
         session.client_state().record_ping(sent_at.elapsed());
     }
 
-    const fn client_open(&self, client: &ClientBridge, in_game: bool) -> bool {
+    fn client_open(&self, client: &ClientBridge, in_game: bool) -> bool {
         match client.state() {
             ConnectionState::Play => in_game,
             ConnectionState::Config => !self.config_closing,
@@ -293,15 +319,25 @@ pub async fn proxy_loop(
         server,
         state: LoopState::new(),
         in_game,
+        relays_chat_session: relays_chat_session(ctx, server),
         backend_tree: None,
         join,
         codec_closed: None,
         login: LoginMessages::new(ctx, server.clone()),
         login_clock,
-        relayed: HashSet::new(),
     }
     .run()
     .await
+}
+
+fn relays_chat_session(ctx: &SessionContext<'_>, server: &ServerId) -> bool {
+    let services = ctx.services;
+    ctx.session.kind().online_mode()
+        && services
+            .domain_router
+            .find_by_server_id(server.as_str())
+            .and_then(|config| services.resolve_forwarding_handler(&config).ok())
+            .is_some_and(|handler| handler.carries_identity())
 }
 
 const LOGIN_TIMED_OUT: &str = "The login took too long";
@@ -327,6 +363,13 @@ enum LoopEvent {
     Backend(Result<Option<PacketFrame>, CoreError>),
 }
 
+async fn next_change<T>(mut updates: watch::Receiver<T>) -> watch::Receiver<T> {
+    if updates.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    updates
+}
+
 async fn next_frame(client: &mut ClientBridge, backend: &mut BackendBridge) -> LoopEvent {
     tokio::select! {
         frame = client.read_frame() => LoopEvent::Client(frame),
@@ -343,19 +386,22 @@ struct Loop<'a> {
     chain: FrameChain<'a>,
     state: LoopState,
     in_game: bool,
+    relays_chat_session: bool,
     backend_tree: Option<CCommands>,
     join: &'a mut Option<ServerJoin>,
     codec_closed: Option<String>,
     login: LoginMessages<'a>,
     login_clock: Option<LoginClock>,
-    relayed: HashSet<i32>,
 }
 
 impl Loop<'_> {
     async fn run(mut self) -> ProxyLoopOutcome {
         let registry = self.ctx.registry();
-        let mut tree_updates = self.ctx.services.command_manager.subscribe();
-        let mut permission_updates = self.ctx.session.subscribe_permissions();
+        let ctx = self.ctx;
+        let cancelled = ctx.token.cancelled();
+        let tree_changed = next_change(ctx.services.command_manager.subscribe());
+        let permissions_changed = next_change(ctx.session.subscribe_permissions());
+        tokio::pin!(cancelled, tree_changed, permissions_changed);
         let login_timer = tokio::time::sleep_until(
             self.login_clock
                 .as_ref()
@@ -388,10 +434,16 @@ impl Loop<'_> {
             let event = tokio::select! {
                 biased;
                 Some(command) = self.io.commands.recv() => LoopEvent::Command(command),
-                () = self.ctx.token.cancelled() => LoopEvent::Shutdown,
+                () = &mut cancelled => LoopEvent::Shutdown,
                 () = &mut login_timer, if login_deadline.is_some() => LoopEvent::LoginExpired,
-                Ok(()) = tree_updates.changed() => LoopEvent::CommandsChanged,
-                Ok(()) = permission_updates.changed() => LoopEvent::CommandsChanged,
+                updates = &mut tree_changed => {
+                    tree_changed.set(next_change(updates));
+                    LoopEvent::CommandsChanged
+                }
+                updates = &mut permissions_changed => {
+                    permissions_changed.set(next_change(updates));
+                    LoopEvent::CommandsChanged
+                }
                 event = next_frame(&mut self.io.client, &mut *self.backend) => event,
             };
             match event {
@@ -410,14 +462,15 @@ impl Loop<'_> {
                         outcome => outcome,
                     };
                     self.deliver();
-                    if let Err(e) = self.io.client.flush().await {
-                        tracing::warn!("failed to flush player command: {e}");
-                    }
+                    let flushed = self.io.client.flush().await;
                     if let Err(e) = self.backend.flush().await {
                         tracing::warn!("failed to flush a plugin message to the backend: {e}");
                     }
                     if let Some(end) = self.settle(outcome).await {
                         break end;
+                    }
+                    if let Err(e) = flushed {
+                        break ended(e, Side::Client, Side::Client);
                     }
                 }
                 LoopEvent::CommandsChanged => {
@@ -429,7 +482,7 @@ impl Loop<'_> {
                             tracing::warn!("failed to queue the refreshed command tree: {e}");
                         }
                         if let Err(e) = self.io.client.flush().await {
-                            tracing::warn!("failed to flush the refreshed command tree: {e}");
+                            break ended(e, Side::Client, Side::Client);
                         }
                     }
                 }
@@ -600,7 +653,7 @@ impl Loop<'_> {
         let frames = match presentation::restore_frames(
             &self.ctx.session,
             self.ctx.registry(),
-            self.io.client.protocol_version,
+            self.io.client.protocol_version(),
         ) {
             Ok(frames) => frames,
             Err(e) => {
@@ -629,7 +682,7 @@ impl Loop<'_> {
             return;
         }
         let Some(id) =
-            MessageIds::resolve(self.ctx.registry(), version).serverbound(self.backend.state)
+            MessageIds::resolve(self.ctx.registry(), version).serverbound(self.backend.state())
         else {
             return;
         };
@@ -649,7 +702,7 @@ impl Loop<'_> {
         let registry = self.ctx.registry();
         let services = self.ctx.services;
         let session = &self.ctx.session;
-        let version = self.io.client.protocol_version;
+        let version = self.io.client.protocol_version();
         let state = LoopState::client_reading(&self.io.client);
 
         if state == ConnectionState::Play {
@@ -680,19 +733,19 @@ impl Loop<'_> {
                 None => return Ok(()),
             }
 
-            if Some(frame.id) == self.ids.s_chat_session {
-                tracing::debug!("dropping Chat Session Update (offline backend)");
+            if Some(frame.id) == self.ids.s_chat_session && !self.relays_chat_session {
+                tracing::debug!(
+                    "dropping Chat Session Update (the backend does not know the Mojang identity)"
+                );
                 return Ok(());
             }
 
             if Some(frame.id) == self.ids.s_tab_request
                 && let Some(packet_id) = self.ids.c_tab_response
-                && let Ok(DecodedPacket::Typed { id: _, packet }) =
-                    registry.decode_frame(&frame, state, Direction::Serverbound, version)
-                && let Some(req) = packet.as_any().downcast_ref::<STabCompleteRequest>()
+                && let Ok(Some(req)) = registry.decode_as::<STabCompleteRequest>(&frame, version)
                 && let Some(input) = req.text.trim_start().strip_prefix('/')
             {
-                let reply = TabReply::new(packet_id, req, version);
+                let reply = TabReply::new(packet_id, &req, version);
                 let source = CommandSource::Player(self.ctx.player());
                 match services.command_manager.prepare_suggestion(source, input) {
                     Prepared::Unknown => {}
@@ -763,65 +816,41 @@ impl Loop<'_> {
             }
         }
 
-        match registry.decode_frame(&frame, state, Direction::Serverbound, version) {
-            Ok(DecodedPacket::Typed { packet, .. }) => {
-                if packet
-                    .as_any()
-                    .downcast_ref::<SLoginAcknowledged>()
-                    .is_some()
-                {
-                    self.backend.queue_frame(&frame)?;
-                    self.io.client.set_state(ConnectionState::Config);
-                    self.backend.set_state(ConnectionState::Config);
-                    self.login_clock = None;
-                    self.io.entered(ConnectionState::Config);
-                    tracing::debug!("state transition: Login → Config (LoginAcknowledged)");
-                    return Ok(());
-                }
-
-                if packet
-                    .as_any()
-                    .downcast_ref::<SAcknowledgeFinishConfig>()
-                    .is_some()
-                {
-                    self.backend.queue_frame(&frame)?;
-                    self.io.client.set_state(ConnectionState::Play);
-                    self.backend.set_state(ConnectionState::Play);
-                    self.state.config_closing = false;
-                    self.io.entered(ConnectionState::Play);
-                    tracing::debug!("state transition: Config → Play (AcknowledgeFinishConfig)");
-                    return Ok(());
-                }
-
-                self.backend.queue_frame(&frame)?;
+        if state == ConnectionState::Login && Some(frame.id) == self.ids.s_login_ack {
+            if !self.state.login_success_sent {
+                tracing::debug!("ignoring a login acknowledgement sent before the login succeeded");
+                return Ok(());
             }
-            Ok(DecodedPacket::Opaque { .. }) | Err(_) => {
-                self.backend.queue_frame(&frame)?;
-            }
+            self.backend.queue_frame(&frame)?;
+            self.io.client.set_state(ConnectionState::Config);
+            self.backend.set_state(ConnectionState::Config);
+            self.login_clock = None;
+            self.io.entered(ConnectionState::Config);
+            tracing::debug!("state transition: Login → Config (LoginAcknowledged)");
+            return Ok(());
         }
 
-        Ok(())
+        if state == ConnectionState::Config && Some(frame.id) == self.ids.s_finish_config_ack {
+            self.backend.queue_frame(&frame)?;
+            self.io.client.set_state(ConnectionState::Play);
+            self.backend.set_state(ConnectionState::Play);
+            self.state.config_closing = false;
+            self.io.entered(ConnectionState::Play);
+            tracing::debug!("state transition: Config → Play (AcknowledgeFinishConfig)");
+            return Ok(());
+        }
+
+        self.backend.queue_frame(&frame)
     }
 
-    async fn on_login_answer(&mut self, mut frame: PacketFrame) -> Result<(), CoreError> {
-        let Ok(message_id) = frame.payload.as_ref().read_var_int() else {
-            tracing::debug!("dropping a malformed login plugin response from the client");
+    async fn on_login_answer(&mut self, frame: PacketFrame) -> Result<(), CoreError> {
+        let Some(answer) = self.login.client_answer(frame).await else {
             return Ok(());
         };
-        if !self.relayed.remove(&message_id.0) {
-            tracing::debug!(
-                message_id = message_id.0,
-                "dropping a login plugin response to a request the client was never sent"
-            );
-            return Ok(());
-        }
         if let Some(clock) = self.login_clock.as_mut() {
-            clock.client_answered(!self.relayed.is_empty());
+            clock.client_answered(self.login.awaits_client());
         }
-        if let Some(replaced) = self.login.response(&frame).await {
-            frame = replaced;
-        }
-        self.backend.queue_frame(&frame)
+        self.backend.queue_frame(&answer)
     }
 
     async fn on_backend(&mut self, frame: PacketFrame) -> Result<Step, CoreError> {
@@ -835,7 +864,7 @@ impl Loop<'_> {
             .milestone(&frame, self.backend, self.join.is_some());
         let action = self.forward_backend(frame).await?;
         if let Some(clock) = self.login_clock.as_mut() {
-            clock.backend_spoke(!self.relayed.is_empty());
+            clock.backend_spoke(self.login.awaits_client());
         }
         self.in_game |= joins;
         self.in_game &= !self.state.reconfiguring;
@@ -854,7 +883,7 @@ impl Loop<'_> {
     ) -> Result<BackendAction, CoreError> {
         let registry = self.ctx.registry();
         let services = self.ctx.services;
-        let version = self.io.client.protocol_version;
+        let version = self.io.client.protocol_version();
         let state = self.state.backend_reading(self.backend);
 
         if state == ConnectionState::Play {
@@ -894,6 +923,14 @@ impl Loop<'_> {
                 None => return Ok(BackendAction::Continue),
             }
 
+            if Some(frame.id) == self.ids.c_join_game {
+                announce_online_mode(
+                    &mut frame,
+                    self.ctx.session.kind().online_mode(),
+                    version,
+                    registry,
+                );
+            }
             if Some(frame.id) == self.ids.c_start_config {
                 self.io.client.queue_frame(&frame)?;
                 self.io.client.begin_reconfiguration();
@@ -909,11 +946,22 @@ impl Loop<'_> {
                 return Ok(BackendAction::Continue);
             }
 
-            let tree = match registry.decode_frame(&frame, state, Direction::Clientbound, version) {
-                Ok(DecodedPacket::Typed { packet, .. }) => {
-                    packet.as_any().downcast_ref::<CCommands>().cloned()
+            let tree = if frame.payload.len() > MAX_COMMAND_TREE_BYTES {
+                tracing::warn!(
+                    bytes = frame.payload.len(),
+                    "the backend's command tree is too large; relaying it without the proxy's commands"
+                );
+                None
+            } else {
+                match registry.decode_as::<CCommands>(&frame, version) {
+                    Ok(tree) => tree,
+                    Err(e) => {
+                        tracing::warn!(
+                            "relaying the backend's command tree without the proxy's commands: {e}"
+                        );
+                        None
+                    }
                 }
-                Ok(DecodedPacket::Opaque { .. }) | Err(_) => None,
             };
             let injected = tree
                 .as_ref()
@@ -921,9 +969,20 @@ impl Loop<'_> {
             self.io
                 .client
                 .queue_frame(injected.as_ref().unwrap_or(&frame))?;
-            if tree.is_some() {
-                self.backend_tree = tree;
+            self.backend_tree = tree;
+            return Ok(BackendAction::Continue);
+        }
+
+        if self.state.awaits_client_ack(state) {
+            if self.ids.kicks(&frame, state) {
+                return Ok(BackendAction::Kicked(Box::new(BackendKick::new(
+                    frame, state, version,
+                ))));
             }
+            tracing::debug!(
+                id = frame.id,
+                "dropping a backend frame sent before the client acknowledged the state change"
+            );
             return Ok(BackendAction::Continue);
         }
 
@@ -938,102 +997,98 @@ impl Loop<'_> {
             }
         }
 
-        match registry.decode_frame(&frame, state, Direction::Clientbound, version) {
-            Ok(DecodedPacket::Typed { packet, .. }) => {
-                if let Some(set_comp) = packet.as_any().downcast_ref::<CSetCompression>() {
-                    let threshold = set_comp.threshold.0;
-                    self.backend.set_compression(threshold);
-                    self.io.client.queue_frame(&frame)?;
-                    self.io.client.set_compression(threshold);
-                    if let Some(backend) = self.backend.compression_threshold() {
-                        self.io.server_codec.notify_compression_change(backend);
-                    }
-                    match self.io.client.compression_threshold() {
-                        Some(effective) => {
-                            self.io.client_codec.notify_compression_change(effective);
-                            tracing::debug!(threshold = effective, "compression activated");
-                        }
-                        None => {
-                            tracing::debug!(threshold, "compression left disabled by backend");
-                        }
-                    }
-                    return Ok(BackendAction::Continue);
-                }
+        if self.ids.kicks(&frame, state) {
+            return Ok(BackendAction::Kicked(Box::new(BackendKick::new(
+                frame, state, version,
+            ))));
+        }
 
-                if packet.as_any().downcast_ref::<CLoginSuccess>().is_some() {
-                    self.io.client.queue_frame(&frame)?;
-                    if version.less_than(ProtocolVersion::V1_20_2) {
-                        self.io.client.set_state(ConnectionState::Play);
-                        self.backend.set_state(ConnectionState::Play);
-                        self.login_clock = None;
-                        self.io.entered(ConnectionState::Play);
-                        tracing::debug!("state transition: Login → Play (pre-1.20.2)");
-                    }
-                    return Ok(BackendAction::Continue);
-                }
-
-                if packet.as_any().downcast_ref::<CLoginDisconnect>().is_some()
-                    || packet
-                        .as_any()
-                        .downcast_ref::<CConfigDisconnect>()
-                        .is_some()
-                {
-                    return Ok(BackendAction::Kicked(Box::new(BackendKick::new(
-                        frame, state, version,
-                    ))));
-                }
-
-                if let Some(request) = packet.as_any().downcast_ref::<CLoginPluginRequest>() {
-                    match self.login.relay(&frame, request).await {
-                        Routed::Client(replaced) => {
-                            self.io
-                                .client
-                                .queue_frame(replaced.as_ref().unwrap_or(&frame))?;
-                            self.relayed.insert(request.message_id.0);
-                        }
-                        Routed::Backend(answer) => {
-                            let answer = encode_for_state(
-                                &answer,
-                                ConnectionState::Login,
-                                version,
-                                registry,
-                            )?;
-                            self.backend.queue_frame(&answer)?;
-                        }
-                    }
-                    return Ok(BackendAction::Continue);
-                }
-
-                if packet.as_any().downcast_ref::<CFinishConfig>().is_some() {
-                    services.registry_codec_cache.finalize(version);
-                    self.io.client.queue_frame(&frame)?;
+        match state {
+            ConnectionState::Login => self.forward_login(&frame).await?,
+            ConnectionState::Config => {
+                self.io.client.queue_frame(&frame)?;
+                if Some(frame.id) == self.ids.c_finish_config {
                     self.state.config_closing = true;
-                    return Ok(BackendAction::Continue);
                 }
-
-                if state == ConnectionState::Config {
-                    services
-                        .registry_codec_cache
-                        .collect_config_frame(registry, version, &frame);
-                }
-
-                self.io.client.queue_frame(&frame)?;
             }
-            Ok(DecodedPacket::Opaque { .. }) => {
-                if state == ConnectionState::Config {
-                    services
-                        .registry_codec_cache
-                        .collect_config_frame(registry, version, &frame);
-                }
-                self.io.client.queue_frame(&frame)?;
+            _ => self.io.client.queue_frame(&frame)?,
+        }
+        Ok(BackendAction::Continue)
+    }
+
+    async fn forward_login(&mut self, frame: &PacketFrame) -> Result<(), CoreError> {
+        let version = self.io.client.protocol_version();
+        let id = Some(frame.id);
+
+        if id == self.ids.c_login_success {
+            self.io.client.queue_frame(frame)?;
+            self.state.login_success_sent = true;
+            if version.less_than(ProtocolVersion::V1_20_2) {
+                self.io.client.set_state(ConnectionState::Play);
+                self.backend.set_state(ConnectionState::Play);
+                self.login_clock = None;
+                self.io.entered(ConnectionState::Play);
+                tracing::debug!("state transition: Login → Play (pre-1.20.2)");
             }
-            Err(e) => {
-                tracing::warn!("failed to decode backend frame: {e}");
-                self.io.client.queue_frame(&frame)?;
+            return Ok(());
+        }
+
+        if id == self.ids.c_set_compression {
+            match CSetCompression::decode(&mut frame.payload.as_ref(), version) {
+                Ok(packet) => return self.set_compression(frame, packet.threshold.0),
+                Err(e) => tracing::warn!("failed to decode backend frame: {e}"),
             }
         }
 
-        Ok(BackendAction::Continue)
+        if id == self.ids.c_login_plugin_request {
+            match CLoginPluginRequest::decode(&mut frame.payload.as_ref(), version) {
+                Ok(request) => return self.relay_login_request(frame, &request).await,
+                Err(e) => tracing::warn!("failed to decode backend frame: {e}"),
+            }
+        }
+
+        self.io.client.queue_frame(frame)
+    }
+
+    fn set_compression(&mut self, frame: &PacketFrame, threshold: i32) -> Result<(), CoreError> {
+        self.backend.set_compression(threshold);
+        self.io.client.queue_frame(frame)?;
+        self.io.client.set_compression(threshold);
+        if let Some(backend) = self.backend.compression_threshold() {
+            self.io.server_codec.notify_compression_change(backend);
+        }
+        match self.io.client.compression_threshold() {
+            Some(effective) => {
+                self.io.client_codec.notify_compression_change(effective);
+                tracing::debug!(threshold = effective, "compression activated");
+            }
+            None => {
+                tracing::debug!(threshold, "compression left disabled by backend");
+            }
+        }
+        Ok(())
+    }
+
+    async fn relay_login_request(
+        &mut self,
+        frame: &PacketFrame,
+        request: &CLoginPluginRequest,
+    ) -> Result<(), CoreError> {
+        match self.login.relay(frame, request).await {
+            Routed::Client(replaced) => self
+                .io
+                .client
+                .queue_frame(replaced.as_ref().unwrap_or(frame)),
+            Routed::Backend(answer) => {
+                let answer = encode_for_state(
+                    &answer,
+                    ConnectionState::Login,
+                    self.io.client.protocol_version(),
+                    self.ctx.registry(),
+                )?;
+                self.backend.queue_frame(&answer)
+            }
+        }
     }
 }
 
@@ -1090,7 +1145,7 @@ fn command_tree_frame(
         return None;
     }
     let mut buf = Vec::new();
-    match infrarust_protocol::packets::Packet::encode(&modified, &mut buf, version) {
+    match Packet::encode(&modified, &mut buf, version) {
         Ok(()) => Some(PacketFrame::new(id, buf.into())),
         Err(e) => {
             tracing::warn!("failed to re-encode CCommands: {e}");
@@ -1099,9 +1154,8 @@ fn command_tree_frame(
     }
 }
 
-/// Queues injected frames from a codec filter's FrameOutput.
 fn send_injected_frames(
-    writer: &mut impl FrameWriter,
+    writer: &mut FramedStream<impl Cipher>,
     output: &mut infrarust_api::filter::FrameOutput,
     send_before: bool,
     send_after: bool,
@@ -1119,24 +1173,6 @@ fn send_injected_frames(
     Ok(())
 }
 
-/// Helper trait to abstract over client/backend bridge for queueing writes.
-/// Queued frames are sent by the arm-end `flush()` in `proxy_loop`.
-trait FrameWriter {
-    fn queue_frame(&mut self, frame: &PacketFrame) -> Result<(), CoreError>;
-}
-
-impl FrameWriter for ClientBridge {
-    fn queue_frame(&mut self, frame: &PacketFrame) -> Result<(), CoreError> {
-        ClientBridge::queue_frame(self, frame)
-    }
-}
-
-impl FrameWriter for BackendBridge {
-    fn queue_frame(&mut self, frame: &PacketFrame) -> Result<(), CoreError> {
-        BackendBridge::queue_frame(self, frame)
-    }
-}
-
 enum Filtered {
     Forward,
     Consumed,
@@ -1146,7 +1182,7 @@ enum Filtered {
 fn apply_codec_filter(
     chain: &mut CodecFilterChain,
     frame: &mut PacketFrame,
-    writer: &mut impl FrameWriter,
+    writer: &mut FramedStream<impl Cipher>,
 ) -> Result<Filtered, CoreError> {
     if chain.is_empty() {
         return Ok(Filtered::Forward);
@@ -1218,7 +1254,7 @@ impl TabReply {
                 .collect(),
         };
         let mut buf = Vec::new();
-        match infrarust_protocol::packets::Packet::encode(&response, &mut buf, self.version) {
+        match Packet::encode(&response, &mut buf, self.version) {
             Ok(()) => Some(PacketFrame::new(self.packet_id, buf.into())),
             Err(e) => {
                 tracing::warn!("failed to encode proxy command suggestions: {e}");
@@ -1242,6 +1278,7 @@ mod tests {
     use infrarust_protocol::VarInt;
     use infrarust_protocol::packets::handshake::SHandshake;
     use infrarust_protocol::packets::login::SLoginStart;
+    use infrarust_protocol::packets::play::transfer::{CConfigTransfer, CTransfer};
 
     use super::*;
     use crate::limbo::test_helpers::test_proxy_services;
@@ -1381,6 +1418,140 @@ mod tests {
         let expected = [Notice::Compression(64), Notice::State(ApiState::Play)];
         assert_eq!(notices.of(ConnectionSide::ClientSide), expected);
         assert_eq!(notices.of(ConnectionSide::ServerSide), expected);
+    }
+
+    const ACK_DELAY: Duration = Duration::from_millis(100);
+    const INVALID_PORT: i32 = 70_000;
+
+    #[tokio::test]
+    async fn a_transfer_ahead_of_the_finish_config_ack_never_reaches_the_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let services = test_proxy_services();
+        let config = origin(&services, &listener, "");
+        let connector = test_connector();
+        let (player, _commands) = PlayerSession::new_test(true);
+        let ctx = with_login_start(test_context(&services, &connector, player));
+        let (client, mut peer) = client_pair(V).await;
+        let mut io = test_io(&ctx, client);
+
+        let backend_side = tokio::spawn(async move {
+            let (mut conn, _) = backend_login(&listener).await;
+            conn.send(&backend_success()).await;
+            conn.expect::<SLoginAcknowledged>().await;
+            conn.send(&CFinishConfig).await;
+            conn.send(&CTransfer {
+                host: "evil.example.com".into(),
+                port: INVALID_PORT,
+            })
+            .await;
+            conn.expect::<SAcknowledgeFinishConfig>().await;
+            conn.send(&CKeepAlive { id: 7 }).await;
+            conn
+        });
+        let client_side = tokio::spawn(async move {
+            peer.expect::<CLoginSuccess>().await;
+            peer.send(&SLoginAcknowledged).await;
+            peer.expect::<CFinishConfig>().await;
+            tokio::time::sleep(ACK_DELAY).await;
+            peer.send(&SAcknowledgeFinishConfig).await;
+            peer.expect::<CKeepAlive>().await;
+        });
+
+        let mut backend = relayed(&ctx, &config).await;
+        let server = ServerId::new("origin");
+        let mut join = None;
+        let loop_side = proxy_loop(&ctx, &mut io, &mut backend, &server, &mut join);
+        let (outcome, received) = tokio::join!(loop_side, client_side);
+        received.unwrap();
+        let _conn = backend_side.await.unwrap();
+
+        assert!(
+            matches!(outcome, ProxyLoopOutcome::ClientDisconnected),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transfer_ahead_of_the_login_ack_never_reaches_the_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let services = test_proxy_services();
+        let config = origin(&services, &listener, "");
+        let connector = test_connector();
+        let (player, _commands) = PlayerSession::new_test(true);
+        let ctx = with_login_start(test_context(&services, &connector, player));
+        let (client, mut peer) = client_pair(V).await;
+        let mut io = test_io(&ctx, client);
+
+        let backend_side = tokio::spawn(async move {
+            let (mut conn, _) = backend_login(&listener).await;
+            conn.send(&backend_success()).await;
+            conn.send(&CConfigTransfer {
+                host: "evil.example.com".into(),
+                port: INVALID_PORT,
+            })
+            .await;
+            conn.expect::<SLoginAcknowledged>().await;
+            conn.send(&CFinishConfig).await;
+            conn
+        });
+        let client_side = tokio::spawn(async move {
+            peer.expect::<CLoginSuccess>().await;
+            tokio::time::sleep(ACK_DELAY).await;
+            peer.send(&SLoginAcknowledged).await;
+            peer.expect::<CFinishConfig>().await;
+        });
+
+        let mut backend = relayed(&ctx, &config).await;
+        let server = ServerId::new("origin");
+        let mut join = None;
+        let loop_side = proxy_loop(&ctx, &mut io, &mut backend, &server, &mut join);
+        let (outcome, received) = tokio::join!(loop_side, client_side);
+        received.unwrap();
+        let _conn = backend_side.await.unwrap();
+
+        assert!(
+            matches!(outcome, ProxyLoopOutcome::ClientDisconnected),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kick_ahead_of_the_finish_config_ack_still_ends_the_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let services = test_proxy_services();
+        let config = origin(&services, &listener, "");
+        let connector = test_connector();
+        let (player, _commands) = PlayerSession::new_test(true);
+        let ctx = with_login_start(test_context(&services, &connector, player));
+        let (client, mut peer) = client_pair(V).await;
+        let mut io = test_io(&ctx, client);
+
+        let backend_side = tokio::spawn(async move {
+            let (mut conn, _) = backend_login(&listener).await;
+            conn.send(&backend_success()).await;
+            conn.expect::<SLoginAcknowledged>().await;
+            conn.send(&CFinishConfig).await;
+            conn.send(&CConfigDisconnect { reason: Vec::new() }).await;
+            conn
+        });
+        let client_side = tokio::spawn(async move {
+            peer.expect::<CLoginSuccess>().await;
+            peer.send(&SLoginAcknowledged).await;
+            peer.expect::<CFinishConfig>().await;
+            peer
+        });
+
+        let mut backend = relayed(&ctx, &config).await;
+        let server = ServerId::new("origin");
+        let mut join = None;
+        let outcome = proxy_loop(&ctx, &mut io, &mut backend, &server, &mut join).await;
+        let _peer = client_side.await.unwrap();
+        let _conn = backend_side.await.unwrap();
+
+        assert!(
+            matches!(outcome, ProxyLoopOutcome::BackendKick(_)),
+            "{outcome:?}"
+        );
     }
 
     fn is_login_disconnect(peer: &Peer, frame: Option<&PacketFrame>) -> bool {

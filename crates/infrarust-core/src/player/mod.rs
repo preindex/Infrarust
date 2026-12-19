@@ -44,6 +44,7 @@ use crate::loadbalancer::BackendLoad;
 use crate::permissions::PermissionService;
 use crate::util::sync::{lock, read, write};
 
+use crate::registry::{Seat, ServerRoster};
 use crate::session::presentation::Presentation;
 use client_state::ClientState;
 use command_queue::CommandQueue;
@@ -63,28 +64,41 @@ const SELF_WAIT_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
 pub const SHUTDOWN_REASON: &str = "Proxy is shutting down";
 
-/// Commands sent to the proxy loop for a specific player.
+pub(crate) struct PendingConnect {
+    pub(crate) target: ServerId,
+    pub(crate) reply: oneshot::Sender<ConnectionResult>,
+}
+
 #[derive(Debug)]
 pub enum PlayerCommand {
-    /// Send a system chat message to the player.
-    SendMessage(Component),
-    /// Display a title on the player's screen.
-    SendTitle(Box<TitleData>),
-    /// Display a message in the action bar.
-    SendActionBar(Component),
-    /// Send a raw packet to the player's client.
-    SendPacket(RawPacket),
-    /// Kick the player with a reason.
+    Packet(ClientPacket),
     Kick(Component),
-    /// Switch the player to a different backend server.
     SwitchServer(ServerId, ConnectCause),
     PluginMessage(OutgoingMessage),
-    HeaderFooter(Box<(Component, Component)>),
-    ClearTitle {
-        reset: bool,
-    },
-    BossBar(Uuid, BossBarCommand),
     Client(ClientCommand),
+}
+
+#[derive(Debug)]
+pub enum ClientPacket {
+    Message(Component),
+    Title(Box<TitleData>),
+    ActionBar(Component),
+    Raw(RawPacket),
+    HeaderFooter(Box<HeaderFooter>),
+    ClearTitle { reset: bool },
+    BossBar(Uuid, BossBarCommand),
+}
+
+impl From<ClientPacket> for PlayerCommand {
+    fn from(packet: ClientPacket) -> Self {
+        Self::Packet(packet)
+    }
+}
+
+#[derive(Debug)]
+pub struct HeaderFooter {
+    pub header: Component,
+    pub footer: Component,
 }
 
 #[derive(Debug)]
@@ -129,6 +143,53 @@ struct Routing {
     current: Option<ServerId>,
     previous: Option<ServerId>,
     pending: Option<ServerId>,
+    roster: Option<Arc<ServerRoster>>,
+    seats: Vec<Seat>,
+}
+
+impl Routing {
+    fn counted(&self) -> Option<&ServerId> {
+        self.current.as_ref().or(self.pending.as_ref())
+    }
+
+    /// Servers this player counts toward. A transfer counts on both ends, the
+    /// source it is leaving and the destination it is joining, so neither is
+    /// seen as idle mid-switch.
+    fn counted_servers(&self) -> Vec<ServerId> {
+        let mut servers = Vec::with_capacity(2);
+        for server in [self.current.as_ref(), self.pending.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !servers.contains(server) {
+                servers.push(server.clone());
+            }
+        }
+        servers
+    }
+
+    fn reseat(&mut self, player: PlayerId) {
+        let Some(roster) = self.roster.clone() else {
+            self.seats.clear();
+            return;
+        };
+        let wanted = self.counted_servers();
+        let seated = self.seats.iter().map(Seat::server).collect::<Vec<_>>();
+        if seated.len() == wanted.len()
+            && wanted
+                .iter()
+                .all(|server| seated.contains(&server.as_str()))
+        {
+            return;
+        }
+        // Release the old seats first: a seat's drop removes the player from its
+        // server, which would undo a new seat on the same server.
+        self.seats.clear();
+        self.seats = wanted
+            .into_iter()
+            .map(|server| roster.seat(&server, player))
+            .collect();
+    }
 }
 
 #[derive(Default)]
@@ -166,8 +227,7 @@ pub struct PlayerSession {
     backend_remote_addr: RwLock<Option<SocketAddr>>,
     backend_load: Arc<BackendLoad>,
     connected: AtomicBool,
-    active: bool,
-    online_mode: bool,
+    kind: SessionKind,
     connected_at: SystemTime,
     command_tx: mpsc::Sender<PlayerCommand>,
     shutdown_token: CancellationToken,
@@ -181,7 +241,7 @@ pub struct PlayerSession {
     presentation: Arc<Presentation>,
     events: Option<Arc<EventBusImpl>>,
     shared: Weak<Self>,
-    connects: Mutex<Vec<(ServerId, oneshot::Sender<ConnectionResult>)>>,
+    connects: Mutex<Vec<PendingConnect>>,
     typed_commands: CommandQueue,
     self_waits: Mutex<WarnWindow>,
 }
@@ -191,7 +251,7 @@ impl std::fmt::Debug for PlayerSession {
         f.debug_struct("PlayerSession")
             .field("player_id", &self.player_id)
             .field("username", &self.profile.username)
-            .field("active", &self.active)
+            .field("active", &self.kind.active())
             .field("connected", &self.connected.load(Ordering::Acquire))
             .finish()
     }
@@ -212,6 +272,27 @@ impl SessionKind {
         match self {
             Self::Intercepted { online_mode } => online_mode,
             Self::Forwarded => false,
+        }
+    }
+
+    pub(crate) const fn may_displace(self, previous: Self) -> bool {
+        match (self, previous) {
+            (Self::Forwarded, _) | (_, Self::Forwarded) => false,
+            (Self::Intercepted { online_mode: true }, Self::Intercepted { .. }) => true,
+            (
+                Self::Intercepted { online_mode: false },
+                Self::Intercepted {
+                    online_mode: previous_online,
+                },
+            ) => !previous_online,
+        }
+    }
+
+    pub(crate) const fn identity_rank(self) -> u8 {
+        match self {
+            Self::Forwarded => 0,
+            Self::Intercepted { online_mode: false } => 1,
+            Self::Intercepted { online_mode: true } => 2,
         }
     }
 }
@@ -280,13 +361,14 @@ impl PlayerSessionBuilder {
                 current: self.current_server,
                 previous: None,
                 pending: None,
+                roster: None,
+                seats: Vec::new(),
             }),
             connected_address: RwLock::new(None),
             backend_remote_addr: RwLock::new(None),
             backend_load: self.backend_load,
             connected: AtomicBool::new(true),
-            active: self.kind.active(),
-            online_mode: self.kind.online_mode(),
+            kind: self.kind,
             connected_at: SystemTime::now(),
             command_tx: self.command_tx,
             shutdown_token: self.shutdown_token,
@@ -340,6 +422,10 @@ impl PlayerSession {
             .map(|session| session as Arc<dyn Player>)
     }
 
+    pub(crate) const fn kind(&self) -> SessionKind {
+        self.kind
+    }
+
     pub(crate) const fn presentation(&self) -> &Arc<Presentation> {
         &self.presentation
     }
@@ -349,12 +435,12 @@ impl PlayerSession {
             let mut connects = lock(&self.connects);
             let (settled, waiting) = std::mem::take(&mut *connects)
                 .into_iter()
-                .partition(|(server, _)| server == target);
+                .partition(|pending| pending.target == *target);
             *connects = waiting;
             settled
         };
-        for (_, reply) in settled {
-            let _ = reply.send(result.clone());
+        for pending in settled {
+            let _ = pending.reply.send(result.clone());
         }
     }
 
@@ -400,11 +486,25 @@ impl PlayerSession {
 
     /// Updates the current server (called by the proxy loop on server switch).
     pub fn set_current_server(&self, server: ServerId) {
+        self.reroute(|routing| {
+            if routing.current.as_ref() != Some(&server) {
+                routing.previous = routing.current.replace(server);
+            }
+            routing.pending = None;
+        });
+    }
+
+    fn reroute(&self, change: impl FnOnce(&mut Routing)) {
         let mut routing = write(&self.routing);
-        if routing.current.as_ref() != Some(&server) {
-            routing.previous = routing.current.replace(server);
-        }
-        routing.pending = None;
+        change(&mut routing);
+        routing.reseat(self.player_id);
+    }
+
+    pub(crate) fn enroll(&self, roster: Option<Arc<ServerRoster>>) {
+        self.reroute(|routing| {
+            routing.seats.clear();
+            routing.roster = roster;
+        });
     }
 
     pub(crate) fn previous_server(&self) -> Option<ServerId> {
@@ -412,24 +512,11 @@ impl PlayerSession {
     }
 
     pub(crate) fn set_pending_server(&self, server: ServerId) {
-        write(&self.routing).pending = Some(server);
+        self.reroute(|routing| routing.pending = Some(server));
     }
 
     pub(crate) fn counted_server(&self) -> Option<ServerId> {
-        let routing = read(&self.routing);
-        routing.current.clone().or_else(|| routing.pending.clone())
-    }
-
-    /// Whether this player counts toward `server_id`.
-    ///
-    /// A transfer counts on both ends: the source it is leaving and the
-    /// destination it is joining, so neither is seen as idle mid-switch.
-    pub(crate) fn counts_toward(&self, server_id: &str) -> bool {
-        let routing = read(&self.routing);
-        [routing.current.as_ref(), routing.pending.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|server| server.as_str() == server_id)
+        read(&self.routing).counted().cloned()
     }
 
     pub fn set_connected_address(&self, address: Option<ServerAddress>) {
@@ -484,7 +571,7 @@ impl PlayerSession {
         data: Bytes,
         max: usize,
     ) -> Result<(), PlayerError> {
-        if !self.active {
+        if !self.kind.active() {
             return Err(PlayerError::NotActive);
         }
         if data.len() > max {
@@ -504,7 +591,7 @@ impl PlayerSession {
         let subject = PermissionSubject::player(
             self.player_id,
             self.profile.clone(),
-            self.online_mode,
+            self.kind.online_mode(),
             self.remote_addr,
         );
         match &self.virtual_host {
@@ -534,7 +621,7 @@ impl PlayerSession {
         let setup = bus
             .fire(PermissionsSetupEvent::new(
                 Arc::clone(self) as Arc<dyn Player>,
-                self.online_mode,
+                self.kind.online_mode(),
             ))
             .await;
         if let PermissionsSetupResult::Custom(checker) = setup.result() {
@@ -594,7 +681,7 @@ impl PlayerSession {
     }
 
     fn ready(&self) -> Result<(), PlayerError> {
-        if !self.active {
+        if !self.kind.active() {
             return Err(PlayerError::NotActive);
         }
         if !self.connected.load(Ordering::Acquire) {

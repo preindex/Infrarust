@@ -53,14 +53,13 @@ impl ServerPingResponse {
     /// Builds a synthetic response for a given state (sleeping, starting, etc.).
     pub fn synthetic(
         description: &str,
-        favicon: Option<&str>,
-        version_name: Option<&str>,
+        protocol: ProtocolVersion,
         max_players: Option<i32>,
     ) -> Self {
         Self {
             version: PingVersion {
-                name: version_name.unwrap_or("Infrarust").to_string(),
-                protocol: ProtocolVersion::CURRENT.0,
+                name: "Infrarust".to_string(),
+                protocol: protocol.0,
             },
             players: PingPlayers {
                 max: max_players.unwrap_or(0),
@@ -68,8 +67,26 @@ impl ServerPingResponse {
                 sample: vec![],
             },
             description: serde_json::json!({"text": description}),
-            favicon: favicon.map(String::from),
+            favicon: None,
             extra: serde_json::Map::new(),
+        }
+    }
+
+    pub fn from_entry(
+        entry: &MotdEntry,
+        protocol: ProtocolVersion,
+        max_players: Option<i32>,
+    ) -> Self {
+        Self {
+            version: PingVersion {
+                name: entry
+                    .version_name
+                    .clone()
+                    .unwrap_or_else(|| "Infrarust".to_string()),
+                protocol: entry.version_protocol.unwrap_or(protocol.0),
+            },
+            favicon: entry.favicon.clone(),
+            ..Self::synthetic(&entry.text, protocol, max_players)
         }
     }
 
@@ -79,11 +96,11 @@ impl ServerPingResponse {
     /// when present (`Some`).
     pub fn apply_overrides(&mut self, motd: &MotdEntry) {
         self.description = serde_json::json!({"text": &motd.text});
-        if let Some(ref fav) = motd.favicon {
-            self.favicon = Some(fav.clone());
-        }
         if let Some(ref name) = motd.version_name {
             self.version.name.clone_from(name);
+        }
+        if let Some(protocol) = motd.version_protocol {
+            self.version.protocol = protocol;
         }
         if let Some(max) = motd.max_players {
             self.players.max = max.cast_signed();
@@ -210,7 +227,8 @@ mod tests {
 
     #[test]
     fn test_synthetic_sleeping() {
-        let resp = ServerPingResponse::synthetic("\u{00a7}7Server sleeping", None, None, None);
+        let resp =
+            ServerPingResponse::synthetic("\u{00a7}7Server sleeping", ProtocolVersion::V1_21, None);
         assert_eq!(resp.version.name, "Infrarust");
         assert_eq!(resp.players.max, 0);
         assert_eq!(resp.players.online, 0);
@@ -227,6 +245,7 @@ mod tests {
             text: "Custom MOTD".to_string(),
             favicon: None,
             version_name: None,
+            version_protocol: None,
             max_players: None,
         };
         resp.apply_overrides(&entry);
@@ -243,6 +262,7 @@ mod tests {
             text: "New MOTD".to_string(),
             favicon: None,
             version_name: None,
+            version_protocol: None,
             max_players: Some(200),
         };
         resp.apply_overrides(&entry);
@@ -251,16 +271,16 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_overrides_favicon() {
+    fn overrides_leave_the_favicon_to_the_favicon_cache() {
         let mut resp: ServerPingResponse = serde_json::from_str(VANILLA_JSON).unwrap();
-        assert!(resp.favicon.is_none());
         let entry = MotdEntry {
             text: "X".to_string(),
-            favicon: Some("data:image/png;base64,abc".to_string()),
+            favicon: Some("icons/survival.png".to_string()),
             version_name: None,
+            version_protocol: None,
             max_players: None,
         };
         resp.apply_overrides(&entry);
-        assert_eq!(resp.favicon.as_deref(), Some("data:image/png;base64,abc"));
+        assert!(resp.favicon.is_none());
     }
 }

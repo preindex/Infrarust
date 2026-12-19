@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use infrarust_api::event::EventPriority;
 use infrarust_api::events::proxy::ProxyPingEvent;
@@ -14,6 +15,8 @@ use infrarust_test_harness::{
     version_matrix,
 };
 use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use toml::{Table, Value};
 use uuid::Uuid;
 
@@ -57,6 +60,7 @@ async fn an_unknown_domain_is_answered_with_the_default_motd(version: ProtocolVe
 
     assert_eq!(json_text(&status.json["description"]), DEFAULT_MOTD);
     assert_eq!(status.json["players"]["max"], json!(42));
+    assert_eq!(status.json["version"]["protocol"], json!(version.0));
     let pings = recorder.of(EventKind::ProxyPing);
     assert_eq!(pings.len(), 1, "{pings:?}");
     assert_eq!(pings[0].description(), DEFAULT_MOTD);
@@ -101,6 +105,92 @@ async fn a_ping_pipelined_with_the_status_request_is_answered(version: ProtocolV
 }
 
 version_matrix!(a_ping_pipelined_with_the_status_request_is_answered; p47 = 47, p764 = 764, p777 = 777);
+
+fn motd_entry(text: &str, version_protocol: Option<i64>) -> Value {
+    let mut entry = Table::from_iter([("text".to_string(), Value::String(text.into()))]);
+    if let Some(protocol) = version_protocol {
+        entry.insert("version_protocol".into(), Value::Integer(protocol));
+    }
+    Value::Table(entry)
+}
+
+async fn a_proxy_built_motd_shows_the_client_protocol(version: ProtocolVersion) {
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::offline("lobby").unreachable())
+        .start()
+        .await
+        .unwrap();
+
+    let status = proxy.client(version).status().await.unwrap();
+
+    assert_eq!(status.json["version"]["protocol"], json!(version.0));
+
+    proxy.shutdown().await.unwrap();
+}
+
+version_matrix!(a_proxy_built_motd_shows_the_client_protocol; p47 = 47, p764 = 764, p777 = 777);
+
+#[tokio::test]
+async fn a_configured_version_protocol_replaces_the_client_protocol() {
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::offline("lobby").unreachable().patch(|table| {
+            table.insert(
+                "motd".into(),
+                Value::Table(Table::from_iter([(
+                    "unreachable".to_string(),
+                    motd_entry("Down", Some(47)),
+                )])),
+            );
+        }))
+        .start()
+        .await
+        .unwrap();
+
+    let status = proxy.client(ProtocolVersion::V1_21).status().await.unwrap();
+
+    assert_eq!(json_text(&status.json["description"]), "Down");
+    assert_eq!(status.json["version"]["protocol"], json!(47));
+
+    proxy.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_online_version_protocol_replaces_the_backend_protocol() {
+    let backend = FakeBackend::builder()
+        .status(json!({
+            "version": {"name": "fake", "protocol": 767},
+            "players": {"max": 20, "online": 0},
+            "description": {"text": "A fake backend"},
+        }))
+        .spawn()
+        .await
+        .unwrap();
+    let proxy = TestProxy::builder()
+        .server(
+            ServerSpec::offline("lobby")
+                .backend(backend.addr())
+                .patch(|table| {
+                    table.insert(
+                        "motd".into(),
+                        Value::Table(Table::from_iter([(
+                            "online".to_string(),
+                            motd_entry("Welcome", Some(-1)),
+                        )])),
+                    );
+                }),
+        )
+        .start()
+        .await
+        .unwrap();
+
+    let status = proxy.client(ProtocolVersion::V1_21).status().await.unwrap();
+
+    assert_eq!(json_text(&status.json["description"]), "Welcome");
+    assert_eq!(status.json["version"]["protocol"], json!(-1));
+    assert_eq!(status.json["version"]["name"], json!("fake"));
+
+    proxy.shutdown().await.unwrap();
+}
 
 fn legacy_backend_ping() -> LegacyPing {
     LegacyPing {
@@ -370,3 +460,112 @@ async fn an_untouched_player_sample_is_relayed_verbatim(version: ProtocolVersion
 }
 
 version_matrix!(an_untouched_player_sample_is_relayed_verbatim; p47 = 47, p764 = 764, p777 = 777);
+
+async fn spawn_mute_backend() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    (addr, accepted)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_against_a_mute_backend_do_not_queue_behind_each_other() {
+    let (addr, accepted) = spawn_mute_backend().await;
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::offline("lobby").backend(addr))
+        .start()
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    let mut pings = JoinSet::new();
+    for _ in 0..3 {
+        let client = proxy
+            .client(ProtocolVersion::V1_21)
+            .timeout(Duration::from_secs(15));
+        pings.spawn(async move { client.status().await.unwrap() });
+    }
+    while let Some(ping) = pings.join_next().await {
+        ping.unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(8), "{started:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    let again = Instant::now();
+    proxy.client(ProtocolVersion::V1_21).status().await.unwrap();
+    assert!(again.elapsed() < Duration::from_secs(1), "{again:?}");
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "a recent failure must not reconnect"
+    );
+
+    proxy.shutdown().await.unwrap();
+}
+
+async fn spawn_closing_backend() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    (addr, accepted)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_modern_relay_is_remembered_for_legacy_pings() {
+    let (addr, accepted) = spawn_closing_backend().await;
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::passthrough("lobby").backend(addr))
+        .start()
+        .await
+        .unwrap();
+
+    proxy.client(ProtocolVersion::V1_21).status().await.unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    proxy
+        .legacy_client_for("lobby")
+        .unwrap()
+        .ping()
+        .await
+        .unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    proxy.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_legacy_relay_is_remembered_for_modern_pings() {
+    let (addr, accepted) = spawn_closing_backend().await;
+    let proxy = TestProxy::builder()
+        .server(ServerSpec::passthrough("lobby").backend(addr))
+        .start()
+        .await
+        .unwrap();
+
+    proxy
+        .legacy_client_for("lobby")
+        .unwrap()
+        .ping()
+        .await
+        .unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    proxy.client(ProtocolVersion::V1_21).status().await.unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    proxy.shutdown().await.unwrap();
+}

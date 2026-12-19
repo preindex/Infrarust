@@ -11,12 +11,13 @@ use infrarust_api::events::resource_pack::ResourcePackOrigin;
 use infrarust_api::player::{BossBar, BossBarControl, BossBarUpdate, ResourcePackStatus};
 use infrarust_api::types::Component;
 
-use crate::player::{BossBarCommand, PlayerCommand};
+use crate::player::{BossBarCommand, ClientPacket, PlayerCommand};
 use crate::util::sync::lock;
 
 const MAX_TRACKED_COOKIE_KEYS: usize = 256;
 const MAX_TRACKED_REQUESTS_PER_KEY: usize = 16;
 const MAX_TRACKED_LEGACY_PACKS: usize = 16;
+const MAX_TRACKED_BACKEND_BOSS_BARS: usize = 256;
 
 type CookieReply = oneshot::Sender<Option<Bytes>>;
 
@@ -98,10 +99,13 @@ impl Presentation {
 
     pub(crate) fn backend_bar(&self, id: Uuid, shown: bool) {
         let mut screen = lock(&self.screen);
-        if shown {
-            screen.backend_boss_bars.insert(id);
+        let tracked = &mut screen.backend_boss_bars;
+        if !shown {
+            tracked.remove(&id);
+        } else if tracked.len() < MAX_TRACKED_BACKEND_BOSS_BARS || tracked.contains(&id) {
+            tracked.insert(id);
         } else {
-            screen.backend_boss_bars.remove(&id);
+            tracing::debug!(%id, "too many backend boss bars; not tracking this one");
         }
     }
 
@@ -211,7 +215,7 @@ impl BarControl {
 
     fn send(&self, id: Uuid, command: BossBarCommand) -> Result<(), PlayerError> {
         self.commands
-            .try_send(PlayerCommand::BossBar(id, command))
+            .try_send(ClientPacket::BossBar(id, command).into())
             .map_err(|e| PlayerError::SendFailed(e.to_string()))
     }
 

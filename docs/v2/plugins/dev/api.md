@@ -24,7 +24,7 @@ fn on_enable<'a>(&'a self, ctx: &'a dyn PluginContext) -> BoxFuture<'a, Result<(
 }
 ```
 
-Import everything with `use infrarust_api::prelude::*;`. All crates are at version `v2.0.0-beta.4` (Rust edition 2024, MSRV 1.94).
+Import everything with `use infrarust_api::prelude::*;`. All crates are at version `v2.0.0-beta.5` (Rust edition 2024, MSRV 1.94).
 
 ## The Plugin trait
 
@@ -511,6 +511,8 @@ for (id, state) in manager.get_all_servers() {
 }
 
 ```
+
+Like a start from the console, `start` is not subject to the [start throttle](../../guide/server-management#start-throttle) and clears any crash wait. To start a server for a player who is trying to join it, call `wake` instead, as the `server-wake` plugin does. `wake` obeys the throttle and returns `ServiceError::Unavailable` while the server was started or crashed too recently. It leaves a server that is already online or starting as it is, and returns once the provider has run its start command, without waiting for the server to come online. If that command fails, the server becomes `Crashed`.
 
 To react to state changes, subscribe to `ServerStateChangeEvent` on the event bus. Like every listener, it is removed automatically when your plugin is disabled:
 

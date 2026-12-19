@@ -28,7 +28,6 @@ fn write_byte_array_short(
     Ok(())
 }
 
-#[allow(clippy::many_single_char_names)]
 fn read_uuid_int_array(r: &mut &[u8]) -> ProtocolResult<uuid::Uuid> {
     let a = r.read_i32_be()? as u32;
     let b = r.read_i32_be()? as u32;
@@ -72,11 +71,21 @@ pub struct SLoginStart {
 const LOGIN_NAME_MAX_CHARS: usize = 16;
 const UUID_LEN: usize = 16;
 
+pub fn check_login_name(name: &str) -> ProtocolResult<()> {
+    if name.contains(char::is_control) {
+        return Err(ProtocolError::invalid(
+            "control character in a login username",
+        ));
+    }
+    Ok(())
+}
+
 fn read_login_name(r: &mut &[u8]) -> ProtocolResult<String> {
     let name = r.read_string_bounded(LOGIN_NAME_MAX_CHARS)?;
     if name.is_empty() {
         return Err(ProtocolError::invalid("empty username in SLoginStart"));
     }
+    check_login_name(&name)?;
     Ok(name)
 }
 

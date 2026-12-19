@@ -33,14 +33,16 @@ pub use ip_filter::IpFilterConfig;
 pub use network::{KeepaliveConfig, TimeoutConfig};
 pub use permissions::{PermissionProviderSelection, PermissionsConfig};
 pub use plugin_messaging::PluginMessagingConfig;
-pub use proxy_mode::ProxyMode;
+pub use proxy_mode::{IdentityCheck, ProxyMode};
 pub use rate_limit::RateLimitConfig;
 pub use server_manager::{
-    CraftyManagerConfig, DockerSwarmManagerConfig, LocalManagerConfig, PterodactylManagerConfig,
+    CraftyManagerConfig, DockerSwarmManagerConfig, LocalManagerConfig, ManagerLifecycle, PterodactylManagerConfig,
     ServerManagerConfig,
 };
 pub use status::{MotdConfig, MotdEntry, StatusCacheConfig};
-pub use telemetry::{MetricsConfig, OtlpProtocol, ResourceConfig, TelemetryConfig, TracesConfig};
+pub use telemetry::{
+    MetricsConfig, OtlpProtocol, ResourceConfig, TelemetryConfig, TraceClientIp, TracesConfig,
+};
 pub use wasm::{
     PluginWasmCodecQuarantineConfig, PluginWasmConfig, PluginWasmQuotasConfig,
     PluginWasmRecoveryConfig, WasmCodecQuarantineConfig, WasmConfig, WasmLimits, WasmQuotasConfig,
@@ -49,7 +51,7 @@ pub use wasm::{
 pub use wasm_network::{
     HostPattern, NetworkRule, NetworkRuleError, PortRange, WasmMount, WasmNetworkConfig,
 };
-pub use web::WebConfig;
+pub use web::{ApiKeyError, ApiKeyState, WebConfig};
 
 /// Default Minecraft port.
 pub const DEFAULT_MC_PORT: u16 = 25565;

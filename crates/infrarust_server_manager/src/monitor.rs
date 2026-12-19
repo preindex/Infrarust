@@ -56,11 +56,6 @@ pub async fn monitor_server(
             break;
         };
 
-        // Skip polling if server is Crashed (wait for ensure_started)
-        if observed.state == ServerState::Crashed {
-            continue;
-        }
-
         // 1. Poll provider status
         let new_status = match service.check_provider_status(&server_id).await {
             Ok(status) => status,

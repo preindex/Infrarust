@@ -41,7 +41,7 @@ tokio-stream = "0.1.19"
 # Serialization
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-serde_yml = "0.0.13"
+serde_norway = "0.9.42"
 toml = "1.1.6"
 toml_edit = "0.25.15"
 fastnbt = "2.6.3"
@@ -61,6 +61,7 @@ anyhow = "1.0.104"
 # Logging / Tracing
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"] }
+tracing-appender = "0.2.5"
 
 # Telemetry (OpenTelemetry)
 opentelemetry = { version = "0.33.0" }
@@ -95,7 +96,7 @@ libdeflater = "1.26.1"
 aes = "0.9.3"
 cfb8 = "0.9.1"
 cipher = "0.5.2"
-rsa = { version = "0.9.10", features = ["sha1", "sha2", "getrandom"] }
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 md-5 = "0.11.0"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
@@ -183,25 +184,25 @@ quote = "1.0.47"
 proc-macro2 = "1.0.107"
 
 # Internal crates
-infrarust_protocol = { path = "crates/infrarust_protocol", version = "2.0.0-beta.4" }
-infrarust-api = { path = "crates/infrarust-api", version = "2.0.0-beta.4" }
-infrarust_config = { path = "crates/infrarust_config", version = "2.0.0-beta.4" }
-infrarust-transport = { path = "crates/infrarust-transport", version = "2.0.0-beta.4" }
-infrarust-core = { path = "crates/infrarust-core", version = "2.0.0-beta.4" }
-infrarust_server_manager = { path = "crates/infrarust_server_manager", version = "2.0.0-beta.4" }
-infrarust-plugin-common = { path = "crates/infrarust-plugin-common", version = "2.0.0-beta.4" }
-infrarust-plugin-wit = { path = "crates/infrarust-plugin-wit", version = "2.0.0-beta.4" }
-infrarust-loader-wasm = { path = "crates/infrarust-loader-wasm", version = "2.0.0-beta.4" }
-infrarust-plugin-macros = { path = "crates/infrarust-plugin-macros", version = "2.0.0-beta.4" }
+infrarust_protocol = { path = "crates/infrarust_protocol", version = "2.0.0-beta.5" }
+infrarust-api = { path = "crates/infrarust-api", version = "2.0.0-beta.5" }
+infrarust_config = { path = "crates/infrarust_config", version = "2.0.0-beta.5" }
+infrarust-transport = { path = "crates/infrarust-transport", version = "2.0.0-beta.5" }
+infrarust-core = { path = "crates/infrarust-core", version = "2.0.0-beta.5" }
+infrarust_server_manager = { path = "crates/infrarust_server_manager", version = "2.0.0-beta.5" }
+infrarust-plugin-common = { path = "crates/infrarust-plugin-common", version = "2.0.0-beta.5" }
+infrarust-plugin-wit = { path = "crates/infrarust-plugin-wit", version = "2.0.0-beta.5" }
+infrarust-loader-wasm = { path = "crates/infrarust-loader-wasm", version = "2.0.0-beta.5" }
+infrarust-plugin-macros = { path = "crates/infrarust-plugin-macros", version = "2.0.0-beta.5" }
 
 # Internal plugins
-infrarust-plugin-auth = { path = "plugins/infrarust-plugin-auth", version = "2.0.0-beta.4" }
-infrarust-plugin-hello = { path = "plugins/infrarust-plugin-hello", version = "2.0.0-beta.4" }
-infrarust-plugin-server-wake = { path = "plugins/infrarust-plugin-server-wake", version = "2.0.0-beta.4" }
-infrarust-plugin-admin-api = { path = "plugins/infrarust-plugin-admin-api", version = "2.0.0-beta.4" }
-infrarust-plugin-stats = { path = "plugins/infrarust-plugin-stats", version = "2.0.0-beta.4" }
-infrarust-plugin-stats-native = { path = "plugins/infrarust-plugin-stats/native", version = "2.0.0-beta.4" }
-infrarust-plugin-svc = { path = "plugins/infrarust-plugin-svc", version = "2.0.0-beta.4" }
+infrarust-plugin-auth = { path = "plugins/infrarust-plugin-auth", version = "2.0.0-beta.5" }
+infrarust-plugin-hello = { path = "plugins/infrarust-plugin-hello", version = "2.0.0-beta.5" }
+infrarust-plugin-server-wake = { path = "plugins/infrarust-plugin-server-wake", version = "2.0.0-beta.5" }
+infrarust-plugin-admin-api = { path = "plugins/infrarust-plugin-admin-api", version = "2.0.0-beta.5" }
+infrarust-plugin-stats = { path = "plugins/infrarust-plugin-stats", version = "2.0.0-beta.5" }
+infrarust-plugin-stats-native = { path = "plugins/infrarust-plugin-stats/native", version = "2.0.0-beta.5" }
+infrarust-plugin-svc = { path = "plugins/infrarust-plugin-svc", version = "2.0.0-beta.5" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -216,7 +217,7 @@ unsafe_code = "warn"
 unused_qualifications = "warn"
 
 [workspace.package]
-version = "2.0.0-beta.4"
+version = "2.0.0-beta.5"
 edition = "2024"
 rust-version = "1.99"
 license-file = "LICENSE"
@@ -233,6 +234,14 @@ libdeflater = { opt-level = 2 }
 aes = { opt-level = 2 }
 cfb8 = { opt-level = 2 }
 rsa = { opt-level = 2 }
-num-bigint-dig = { opt-level = 2 }
+crypto-bigint = { opt-level = 2 }
 sha1 = { opt-level = 2 }
 sha2 = { opt-level = 2 }
+cranelift-assembler-x64 = { opt-level = 2 }
+cranelift-bforest = { opt-level = 2 }
+cranelift-codegen = { opt-level = 2 }
+cranelift-entity = { opt-level = 2 }
+cranelift-frontend = { opt-level = 2 }
+wasmtime = { opt-level = 2 }
+wasmtime-environ = { opt-level = 2 }
+wasmtime-internal-cranelift = { opt-level = 2 }

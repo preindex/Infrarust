@@ -20,7 +20,7 @@ use infrarust_config::{
 };
 
 use super::labels::service_labels_to_server_config;
-use crate::provider::{ProviderConfig, ProviderEvent, ProviderId};
+use crate::provider::{ProviderConfig, ProviderChange, ProviderId};
 
 /// Prefix of the unique id of a swarm service, e.g. `swarm:<service-id>`.
 /// The full `ProviderId` renders as `docker@swarm:<service-id>`.
@@ -83,7 +83,7 @@ pub struct SwarmSnapshot {
 pub fn diff_routes(
     known: &mut HashMap<String, ServerConfig>,
     current: Vec<ProviderConfig>,
-) -> Vec<ProviderEvent> {
+) -> Vec<ProviderChange> {
     let mut events = Vec::new();
     let current: HashMap<String, ProviderConfig> = current
         .into_iter()
@@ -96,9 +96,9 @@ pub fn diff_routes(
             continue;
         }
         let event = if previous.is_some() {
-            ProviderEvent::Updated(pc.clone())
+            ProviderChange::Updated(pc.clone())
         } else {
-            ProviderEvent::Added(pc.clone())
+            ProviderChange::Added(pc.clone())
         };
         events.push(event);
         known.insert(key.clone(), pc.config.clone());
@@ -111,7 +111,7 @@ pub fn diff_routes(
         .collect();
     for key in removed {
         known.remove(&key);
-        events.push(ProviderEvent::Removed(ProviderId::docker(key)));
+        events.push(ProviderChange::Removed(ProviderId::docker(key)));
     }
 
     events
@@ -249,7 +249,8 @@ fn service_config(
         .unwrap_or(DEFAULT_MC_PORT);
     let address = SocketAddr::new(vip, port).to_string();
 
-    let mut config = service_labels_to_server_config(service_name, &labels, &address);
+    let mut config = service_labels_to_server_config(service_name, &labels, &address)
+        .map_err(|e| SkipReason::InvalidConfig(e.to_string()))?;
     if let Some(endpoint) = docker_endpoint
         && labels
             .get("infrarust.swarm.scale")

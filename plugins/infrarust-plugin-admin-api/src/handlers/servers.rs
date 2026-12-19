@@ -9,21 +9,33 @@ use axum::response::IntoResponse;
 use infrarust_api::provider::{PluginProviderEvent, ServerDocument};
 use infrarust_api::services::server_manager::ServerState;
 use infrarust_api::types::ServerId;
-use infrarust_config::ServerConfig;
 use infrarust_config::secrets::{SERVER_SECRETS, redact, reinject, still_redacted};
+use infrarust_config::{MAX_IDENTIFIER_LEN, ServerConfig, ServerManagerConfig};
 use toml_edit::DocumentMut;
 
+use crate::address::format_address;
 use crate::dto::player::PlayerSummary;
 use crate::dto::server::{
     HealthCheckResponse, ServerDetailResponse, ServerResponse, ValidationResponse,
 };
 use crate::error::ApiError;
+use crate::health_checker;
 use crate::response::{ApiResponse, MutationResult, mutation_ok, ok};
-use crate::server_dir::{Committed, DocumentId, MAX_ID_LEN, Ownership, to_document_text};
+use crate::server_dir::{Committed, DocumentId, Ownership, to_document_text};
 use crate::state::ApiState;
-use crate::util::{ProxyModeName, server_state_str};
+use crate::vocab::{ProxyModeName, server_state_str};
 
 const UNKNOWN_SOURCE: &str = "unknown";
+
+const LOCAL_MANAGER_REFUSED: &str =
+    "a local server manager runs a command on the proxy host and cannot be set through the API";
+
+fn refuse_local_manager(config: &ServerConfig) -> Result<(), String> {
+    match config.server_manager {
+        Some(ServerManagerConfig::Local(_)) => Err(LOCAL_MANAGER_REFUSED.to_owned()),
+        _ => Ok(()),
+    }
+}
 
 /// The providers claiming each server id. An id claimed more than once is
 /// routed with whichever copy the router iterates first, so the count matters
@@ -62,7 +74,7 @@ fn not_ours(id: &str, providers: Option<&Vec<String>>) -> ApiError {
             "Server '{id}' comes from the '{}' provider and is read-only here",
             source_label(Some(providers))
         )),
-        None => ApiError::NotFound(format!("Server '{id}' not found")),
+        None => ApiError::server_not_found(id),
     }
 }
 
@@ -124,11 +136,7 @@ pub async fn list(
             editable: is_editable(&state, &id_str, providers),
             has_server_manager: config.has_server_manager,
             id: id_str,
-            addresses: config
-                .addresses
-                .iter()
-                .map(|a| format!("{}:{}", a.host, a.port))
-                .collect(),
+            addresses: config.addresses.iter().map(format_address).collect(),
             domains: config.domains.clone(),
             proxy_mode: ProxyModeName::try_from(config.proxy_mode)?.to_string(),
             state: server_state.map(server_state_str).map(String::from),
@@ -149,7 +157,7 @@ pub async fn get(
     let config = state
         .config_service
         .get_server_config(&server_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
     let server_state = state.server_manager.get_state(&server_id);
     let players = state.player_registry.get_players_on_server(&server_id);
@@ -161,11 +169,7 @@ pub async fn get(
         editable: is_editable(&state, &id, providers),
         has_server_manager: config.has_server_manager,
         id,
-        addresses: config
-            .addresses
-            .iter()
-            .map(|a| format!("{}:{}", a.host, a.port))
-            .collect(),
+        addresses: config.addresses.iter().map(format_address).collect(),
         domains: config.domains.clone(),
         proxy_mode: ProxyModeName::try_from(config.proxy_mode)?.to_string(),
         limbo_handlers: config.limbo_handlers.clone(),
@@ -192,7 +196,7 @@ pub async fn start(
     state
         .config_service
         .get_server_config(&server_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
     tracing::info!(
         target: "audit",
@@ -220,7 +224,7 @@ pub async fn stop(
     state
         .config_service
         .get_server_config(&server_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
     tracing::info!(
         target: "audit",
@@ -253,12 +257,13 @@ fn settle_id(config: &mut ServerConfig, expected: &str) -> Result<DocumentId, Ap
     }
     let document = DocumentId::new(expected).ok_or_else(|| {
         ApiError::BadRequest(format!(
-            "server ID '{expected}' must be 1 to {MAX_ID_LEN} characters of \
+            "server ID '{expected}' must be 1 to {MAX_IDENTIFIER_LEN} characters of \
              [a-z0-9._-], must not start with '.' and must not contain '..'"
         ))
     })?;
     let _ = infrarust_config::validate_server_config(config)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    refuse_local_manager(config).map_err(ApiError::BadRequest)?;
 
     Ok(document)
 }
@@ -365,7 +370,7 @@ fn document_of(state: &ApiState, id: &str) -> Result<String, ApiError> {
         .config_service
         .get_server_document(&ServerId::new(id))
         .or_else(|| state.server_dir.document_text(id))
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(id))?;
 
     let mut document = text
         .parse::<DocumentMut>()
@@ -382,7 +387,9 @@ fn restore_secrets(text: &str, stored: Option<String>) -> Result<String, ApiErro
         .parse::<DocumentMut>()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    if let Some(stored) = stored.and_then(|text| text.parse::<DocumentMut>().ok()) {
+    if let Some(stored) = stored.and_then(|text| text.parse::<DocumentMut>().ok())
+        && manager_target(&document) == manager_target(&stored)
+    {
         reinject(&mut document, &stored, SERVER_SECRETS);
     }
 
@@ -395,6 +402,16 @@ fn restore_secrets(text: &str, stored: Option<String>) -> Result<String, ApiErro
     }
 
     Ok(document.to_string())
+}
+
+/// Where the manager's API key is sent: a stored key is only put back for the
+/// panel it was issued for.
+fn manager_target(document: &DocumentMut) -> Option<(&str, &str)> {
+    let manager = document.get("server_manager")?.as_table_like()?;
+    Some((
+        manager.get("type")?.as_str()?,
+        manager.get("api_url")?.as_str()?,
+    ))
 }
 
 pub async fn get_raw(
@@ -472,7 +489,10 @@ pub async fn validate(headers: HeaderMap, body: String) -> Json<ApiResponse<Vali
             errors: vec![e],
             warnings: vec![],
         },
-        Ok(config) => match infrarust_config::validate_server_config(&config) {
+        Ok(config) => match infrarust_config::validate_server_config(&config)
+            .map_err(|e| e.to_string())
+            .and_then(|warnings| refuse_local_manager(&config).map(|()| warnings))
+        {
             Ok(warnings) => ValidationResponse {
                 valid: true,
                 errors: vec![],
@@ -480,7 +500,7 @@ pub async fn validate(headers: HeaderMap, body: String) -> Json<ApiResponse<Vali
             },
             Err(e) => ValidationResponse {
                 valid: false,
-                errors: vec![e.to_string()],
+                errors: vec![e],
                 warnings: vec![],
             },
         },
@@ -499,7 +519,7 @@ pub async fn delete(
     let removed = lock
         .remove(&document)
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
     let event = PluginProviderEvent::Removed(ServerId::new(removed.id().as_str()));
     announce(&state, removed, event).await;
@@ -525,9 +545,9 @@ pub async fn health_check(
     let config = state
         .config_service
         .get_server_config(&server_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
-    let result = state.health_checker.check(&config).await;
+    let result = health_checker::check(&config).await;
     state.health_cache.set(&id, result.clone());
 
     Ok(ok(result))
@@ -543,7 +563,7 @@ pub async fn health_cached(
     state
         .config_service
         .get_server_config(&server_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Server '{id}' not found")))?;
+        .ok_or_else(|| ApiError::server_not_found(&id))?;
 
     let cached = state
         .health_cache

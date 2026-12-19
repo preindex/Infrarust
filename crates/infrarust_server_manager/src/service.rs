@@ -18,6 +18,81 @@ use crate::provider::{ProviderStatus, ServerProvider};
 use crate::pterodactyl::PterodactylProvider;
 use crate::state::ServerState;
 
+const MIN_START_INTERVAL: Duration = Duration::from_secs(30);
+const FIRST_CRASH_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_CRASH_BACKOFF: Duration = Duration::from_secs(10 * 60);
+const STABLE_UPTIME: Duration = MAX_CRASH_BACKOFF;
+
+/// Limits how often player logins can start a server.
+pub(crate) struct StartThrottle {
+    last_start: Option<Instant>,
+    blocked_until: Option<Instant>,
+    next_backoff: Duration,
+    stop_requested: bool,
+}
+
+impl StartThrottle {
+    const fn new() -> Self {
+        Self {
+            last_start: None,
+            blocked_until: None,
+            next_backoff: FIRST_CRASH_BACKOFF,
+            stop_requested: false,
+        }
+    }
+
+    fn started(&mut self, now: Instant) {
+        self.last_start = Some(now);
+        self.blocked_until = None;
+        self.stop_requested = false;
+    }
+
+    fn ran_stably(&self, now: Instant) -> bool {
+        self.last_start
+            .is_none_or(|start| now.saturating_duration_since(start) >= STABLE_UPTIME)
+    }
+
+    fn stop_requested(&mut self, now: Instant) {
+        self.stop_requested = true;
+        if self.ran_stably(now) {
+            self.next_backoff = FIRST_CRASH_BACKOFF;
+        }
+    }
+
+    const fn stop_confirmed(&mut self) {
+        self.stop_requested = false;
+    }
+
+    fn crashed(&mut self, now: Instant) {
+        if self.ran_stably(now) {
+            self.next_backoff = FIRST_CRASH_BACKOFF;
+        }
+        self.blocked_until = Some(now + self.next_backoff);
+        self.next_backoff = (self.next_backoff * 2).min(MAX_CRASH_BACKOFF);
+    }
+
+    fn exited(&mut self, now: Instant) {
+        let requested = std::mem::take(&mut self.stop_requested);
+        if self.ran_stably(now) {
+            self.next_backoff = FIRST_CRASH_BACKOFF;
+        } else if !requested {
+            self.crashed(now);
+        }
+    }
+
+    fn running(&mut self) {
+        self.blocked_until = None;
+    }
+
+    fn retry_after(&self, now: Instant) -> Option<Duration> {
+        let next_start = self.last_start.map(|start| start + MIN_START_INTERVAL);
+        next_start
+            .max(self.blocked_until)?
+            .checked_duration_since(now)
+            .filter(|remaining| !remaining.is_zero())
+    }
+}
+
 /// Trait for counting players on a server.
 ///
 /// Implemented by the connection registry in `infrarust-core` to avoid
@@ -145,6 +220,7 @@ pub(crate) struct ServerEntry {
     pub(crate) unconfirmed_start_until: Option<Instant>,
     /// Demand held against this server (connects, switches, transfers).
     pub(crate) demand: Arc<DemandState>,
+    pub(crate) throttle: StartThrottle,
 }
 
 impl ServerEntry {
@@ -169,11 +245,15 @@ impl ServerEntry {
             waiters: Vec::new(),
             unconfirmed_start_until: None,
             demand: Arc::new(DemandState::default()),
+            throttle: StartThrottle::new(),
         }
     }
 
     /// Sole mutation point for `state`: keeps the generation in sync.
     pub(crate) fn set_state(&mut self, new_state: ServerState) {
+        if new_state == ServerState::Crashed && self.state != ServerState::Crashed {
+            self.throttle.crashed(Instant::now());
+        }
         self.generation += 1;
         self.state = new_state;
         self.unconfirmed_start_until = None;
@@ -184,8 +264,10 @@ impl ServerEntry {
 
     pub(crate) fn begin_start(&mut self) {
         self.set_state(ServerState::Starting);
-        self.unconfirmed_start_until = Some(Instant::now() + self.start_timeout);
-        self.last_scale_action = Some(Instant::now());
+        let now = Instant::now();
+        self.throttle.started(now);
+        self.unconfirmed_start_until = Some(now + self.start_timeout);
+        self.last_scale_action = Some(now);
     }
 
     /// Whether the policy allows this server to be scaled down right now.
@@ -200,6 +282,17 @@ impl ServerEntry {
             .last_scale_action
             .is_none_or(|at| at.elapsed() >= self.policy.cooldown);
         uptime_ok && cooldown_ok
+    }
+
+    /// Refuses a login-triggered start while the throttle is still closed.
+    fn check_start_throttle(&self, server_id: &str) -> Result<(), ServerManagerError> {
+        match self.throttle.retry_after(Instant::now()) {
+            Some(retry_after) => Err(ServerManagerError::StartThrottled {
+                server_id: server_id.to_string(),
+                retry_after,
+            }),
+            None => Ok(()),
+        }
     }
 
     fn is_unconfirmed_start(&self) -> bool {
@@ -284,7 +377,6 @@ impl Drop for DemandLease {
 pub(crate) struct Observation {
     pub(crate) instance: u64,
     pub(crate) generation: u64,
-    pub(crate) state: ServerState,
 }
 
 struct MonitoringContext {
@@ -659,7 +751,10 @@ impl ServerManagerService {
     /// or is removed while waiting, [`ServerManagerError::InvalidState`] if the
     /// server is stopping, [`ServerManagerError::StartTimeout`] if the server
     /// doesn't start in time, or [`ServerManagerError::Provider`] if the provider fails.
-    pub async fn ensure_started(&self, server_id: &str) -> Result<(), ServerManagerError> {
+    pub async fn ensure_started(
+        self: &Arc<Self>,
+        server_id: &str,
+    ) -> Result<(), ServerManagerError> {
         let (rx, start_timeout, _demand) = {
             let mut entry = self
                 .entries
@@ -677,38 +772,16 @@ impl ServerManagerService {
                 }
                 ServerState::Starting => {
                     let (tx, rx) = oneshot::channel();
+                    entry.waiters.retain(|waiter| !waiter.is_closed());
                     entry.waiters.push(tx);
                     let demand = DemandLease::new(server_id, &entry.demand);
                     (rx, entry.start_timeout, demand)
                 }
                 ServerState::Sleeping | ServerState::Crashed | ServerState::Unknown => {
-                    let provider = Arc::clone(&entry.provider);
-                    let instance = entry.instance;
-                    let old_state = entry.state;
-                    entry.begin_start();
                     let start_timeout = entry.start_timeout;
-                    let (tx, rx) = oneshot::channel();
-                    entry.waiters.push(tx);
                     let demand = DemandLease::new(server_id, &entry.demand);
-                    drop(entry);
-
-                    self.fire_state_change(server_id, old_state, ServerState::Starting);
-
-                    if let Err(e) = provider.start().await {
-                        tracing::error!(server = %server_id, "provider start failed: {e}");
-                        if self.write_entry(server_id, instance, |entry| {
-                            entry.set_state(ServerState::Crashed);
-                        }) {
-                            self.fire_state_change(
-                                server_id,
-                                ServerState::Starting,
-                                ServerState::Crashed,
-                            );
-                        }
-                        self.notify_waiters(server_id, &Err(e.clone()));
-                        return Err(e);
-                    }
-
+                    let (tx, rx) = oneshot::channel();
+                    drop(self.start_unless_throttled(entry, server_id, Some(tx))?);
                     (rx, start_timeout, demand)
                 }
             }
@@ -731,6 +804,107 @@ impl ServerManagerService {
         }
     }
 
+    /// Starts a server for a player who is not kept waiting on this call.
+    ///
+    /// Obeys the same throttle as [`ensure_started`](Self::ensure_started). A server
+    /// that is already online or starting is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerManagerError::ServerNotFound`] if the server ID is unknown,
+    /// [`ServerManagerError::InvalidState`] if the server is stopping,
+    /// [`ServerManagerError::StartThrottled`] if it was started or crashed too recently,
+    /// or a provider-specific error if the start command fails.
+    pub async fn wake(self: &Arc<Self>, server_id: &str) -> Result<(), ServerManagerError> {
+        let entry = self
+            .entries
+            .get_mut(server_id)
+            .ok_or_else(|| removed_error(server_id))?;
+        let start = match entry.state {
+            ServerState::Online | ServerState::Starting => return Ok(()),
+            ServerState::Stopping => {
+                return Err(ServerManagerError::InvalidState {
+                    server_id: server_id.to_string(),
+                    state: ServerState::Stopping,
+                    action: "start".to_string(),
+                });
+            }
+            ServerState::Sleeping | ServerState::Crashed | ServerState::Unknown => {
+                self.start_unless_throttled(entry, server_id, None)?
+            }
+        };
+        start.await.unwrap_or_else(|e| {
+            Err(ServerManagerError::Provider {
+                server_id: server_id.to_string(),
+                message: format!("start task failed: {e}"),
+            })
+        })
+    }
+
+    /// Moves the entry to `Starting` and runs the provider start in its own task,
+    /// so a caller that gives up does not abandon the start half-way.
+    fn start_unless_throttled(
+        self: &Arc<Self>,
+        mut entry: dashmap::mapref::one::RefMut<'_, String, ServerEntry>,
+        server_id: &str,
+        waiter: Option<oneshot::Sender<Result<(), ServerManagerError>>>,
+    ) -> Result<JoinHandle<Result<(), ServerManagerError>>, ServerManagerError> {
+        entry.check_start_throttle(server_id)?;
+        let provider = Arc::clone(&entry.provider);
+        let instance = entry.instance;
+        let old_state = entry.state;
+        entry.begin_start();
+        let attempt = entry.generation;
+        entry.waiters.extend(waiter);
+        drop(entry);
+
+        self.fire_state_change(server_id, old_state, ServerState::Starting);
+
+        let service = Arc::clone(self);
+        let server_id = server_id.to_string();
+        Ok(tokio::spawn(async move {
+            service
+                .run_start(&*provider, &server_id, instance, attempt)
+                .await
+        }))
+    }
+
+    async fn run_start(
+        &self,
+        provider: &dyn ServerProvider,
+        server_id: &str,
+        instance: u64,
+        attempt: u64,
+    ) -> Result<(), ServerManagerError> {
+        let started = provider.start().await;
+        if let Err(e) = &started {
+            self.record_failed_start(server_id, instance, attempt, e.clone());
+        }
+        started
+    }
+
+    /// Marks the server crashed after a failed start, unless another transition
+    /// has happened since the attempt began.
+    fn record_failed_start(
+        &self,
+        server_id: &str,
+        instance: u64,
+        attempt: u64,
+        error: ServerManagerError,
+    ) {
+        tracing::error!(server = %server_id, "provider start failed: {error}");
+        let Some(mut entry) = self.entries.get_mut(server_id) else {
+            return;
+        };
+        if entry.instance != instance || entry.generation != attempt {
+            return;
+        }
+        entry.set_state(ServerState::Crashed);
+        drop(entry);
+        self.fire_state_change(server_id, ServerState::Starting, ServerState::Crashed);
+        self.notify_waiters(server_id, &Err(error));
+    }
+
     /// Starts a server manually.
     ///
     /// # Errors
@@ -739,7 +913,7 @@ impl ServerManagerService {
     /// [`ServerManagerError::InvalidState`] if the server is not in a startable state,
     /// or a provider-specific error if the start command fails.
     pub async fn start_server(&self, server_id: &str) -> Result<(), ServerManagerError> {
-        let (provider, old_state) = {
+        let (provider, old_state, instance, attempt) = {
             let mut entry = self
                 .entries
                 .get_mut(server_id)
@@ -755,11 +929,17 @@ impl ServerManagerService {
 
             let old = entry.state;
             entry.begin_start();
-            (Arc::clone(&entry.provider), old)
+            (
+                Arc::clone(&entry.provider),
+                old,
+                entry.instance,
+                entry.generation,
+            )
         };
 
         self.fire_state_change(server_id, old_state, ServerState::Starting);
-        provider.start().await
+        self.run_start(&*provider, server_id, instance, attempt)
+            .await
     }
 
     /// Stops a server manually.
@@ -871,6 +1051,7 @@ impl ServerManagerService {
             entry.set_state(ServerState::Sleeping);
             entry.last_player_seen = None;
             entry.last_scale_action = Some(Instant::now());
+            entry.throttle.stop_requested(Instant::now());
         }) {
             self.fire_state_change(server_id, ServerState::Stopping, ServerState::Sleeping);
         }
@@ -982,7 +1163,6 @@ impl ServerManagerService {
         self.entries.get(server_id).map(|entry| Observation {
             instance: entry.instance,
             generation: entry.generation,
-            state: entry.state,
         })
     }
 
@@ -1010,10 +1190,16 @@ impl ServerManagerService {
             }
 
             match new_status {
-                ProviderStatus::Starting | ProviderStatus::Running => {
+                ProviderStatus::Running => {
                     entry.unconfirmed_start_until = None;
+                    entry.throttle.running();
                 }
+                ProviderStatus::Starting => entry.unconfirmed_start_until = None,
                 ProviderStatus::Stopped if entry.is_unconfirmed_start() => return None,
+                ProviderStatus::Stopped if entry.state == ServerState::Sleeping => {
+                    entry.throttle.stop_confirmed();
+                }
+                _ if entry.state == ServerState::Crashed => return None,
                 _ => {}
             }
 
@@ -1031,6 +1217,11 @@ impl ServerManagerService {
                 "state transition"
             );
 
+            if new_status == ProviderStatus::Stopped
+                && matches!(old_state, ServerState::Starting | ServerState::Online)
+            {
+                entry.throttle.exited(Instant::now());
+            }
             entry.set_state(new_state);
             drop(entry);
             (old_state, new_state)

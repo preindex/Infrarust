@@ -14,7 +14,7 @@ use bollard::models::{
 };
 use infrarust_config::ServerManagerConfig;
 use infrarust_config::{BalanceStrategy, DomainRewrite, ForwardingMode, ProxyMode, ServerConfig};
-use infrarust_core::provider::ProviderEvent;
+use infrarust_core::provider::ProviderChange;
 use infrarust_core::provider::docker::labels::{
     labels_to_server_config, service_labels_to_server_config,
 };
@@ -132,7 +132,7 @@ fn service_labels_map_service_level_settings() {
         ("infrarust.motd.sleeping.max_players", "0"),
         ("infrarust.motd.crashed.text", "Down"),
     ]);
-    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565");
+    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565").unwrap();
 
     assert_eq!(config.domains, vec!["a.example", "b.example"]);
     assert_eq!(config.effective_id(), "survival");
@@ -161,7 +161,7 @@ fn service_labels_map_service_level_settings() {
 #[test]
 fn service_labels_explicit_domain_rewrite() {
     let map = enabled(&[("infrarust.domain_rewrite", "mc.internal.example")]);
-    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565");
+    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565").unwrap();
     assert_eq!(
         config.domain_rewrite,
         DomainRewrite::Explicit("mc.internal.example".to_string())
@@ -177,7 +177,7 @@ fn invalid_service_label_values_drop_only_that_key() {
         ("infrarust.timeouts.connect", "soon"),
         ("infrarust.balance", "round_robin"),
     ]);
-    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565");
+    let config = service_labels_to_server_config("svc", &map, "10.0.1.5:25565").unwrap();
 
     assert_eq!(config.domains, vec!["a.example"]);
     assert_eq!(config.forwarding_mode, None);
@@ -198,7 +198,7 @@ fn container_labels_ignore_service_only_keys() {
         ("infrarust.motd.sleeping.text", "Sleeping"),
         ("infrarust.motd.text", "Legacy"),
     ]);
-    let config = labels_to_server_config("mc-test", &map, "172.17.0.2:25565");
+    let config = labels_to_server_config("mc-test", &map, "172.17.0.2:25565").unwrap();
 
     assert_eq!(config.forwarding_mode, None);
     assert_eq!(config.max_players, 0);
@@ -214,7 +214,7 @@ fn service_labels_never_configure_server_manager() {
         ("infrarust.server_manager.provider", "pterodactyl"),
         ("infrarust.server_manager.api_key", "super-secret"),
     ]);
-    let config: ServerConfig = service_labels_to_server_config("svc", &map, "10.0.1.5:25565");
+    let config: ServerConfig = service_labels_to_server_config("svc", &map, "10.0.1.5:25565").unwrap();
     assert!(config.server_manager.is_none());
 }
 
@@ -508,7 +508,7 @@ fn first_poll_adds_every_route() {
 
     let events = diff_routes(&mut known, snapshot.routes.clone());
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|e| matches!(e, ProviderEvent::Added(_))));
+    assert!(events.iter().all(|e| matches!(e, ProviderChange::Added(_))));
     assert_eq!(known.len(), 2);
 }
 
@@ -541,7 +541,7 @@ fn changed_vip_emits_update() {
     let events = diff_routes(&mut known, moved.routes.clone());
     assert_eq!(events.len(), 1);
     match &events[0] {
-        ProviderEvent::Updated(pc) => {
+        ProviderChange::Updated(pc) => {
             assert_eq!(pc.config.addresses[0].address.host, "10.0.1.99");
         }
         other => panic!("expected Updated, got {other:?}"),
@@ -569,7 +569,7 @@ fn service_leaving_the_snapshot_emits_removed() {
     let events = diff_routes(&mut known, one.routes.clone());
     assert_eq!(events.len(), 1);
     match &events[0] {
-        ProviderEvent::Removed(id) => assert_eq!(id.to_string(), "docker@swarm:svc-2"),
+        ProviderChange::Removed(id) => assert_eq!(id.to_string(), "docker@swarm:svc-2"),
         other => panic!("expected Removed, got {other:?}"),
     }
     assert_eq!(known.len(), 1);
@@ -599,6 +599,6 @@ fn service_becoming_unsupported_emits_removed() {
     );
     let events = diff_routes(&mut known, scaled.routes.clone());
     assert_eq!(events.len(), 1);
-    assert!(matches!(events[0], ProviderEvent::Removed(_)));
+    assert!(matches!(events[0], ProviderChange::Removed(_)));
     assert!(known.is_empty());
 }

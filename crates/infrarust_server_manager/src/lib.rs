@@ -21,7 +21,7 @@ pub use crafty::CraftyProvider;
 pub use docker::SwarmServerProvider;
 pub use error::ServerManagerError;
 pub use local::LocalProvider;
-pub use provider::{ProviderStatus, ServerProvider};
+pub use provider::{ProviderFuture, ProviderStatus, ServerProvider};
 pub use pterodactyl::PterodactylProvider;
 pub use service::{DemandLease, LifecyclePolicy, PlayerCounter, ServerManagerService};
 pub use state::ServerState;

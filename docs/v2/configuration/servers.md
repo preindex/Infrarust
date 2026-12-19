@@ -96,7 +96,7 @@ Forwarding proxy modes (`passthrough`, `zero_copy`, `server_only`) require at le
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `proxy_mode` | string | `"passthrough"` | How the proxy handles traffic. See below. |
-| `forwarding_mode` | string | `"none"` | Per-server override of the player info forwarding format sent to the backend: `none`, `bungee_cord` (alias `legacy`), `bungee_guard`, `velocity` (alias `modern`). Omit to use the global `[forwarding]` mode. |
+| `forwarding_mode` | string | global mode | Per-server override of the player info forwarding format sent to the backend: `none`, `bungee_cord` (alias `legacy`), `bungee_guard`, `velocity` (alias `modern`). Omit to use the global `[forwarding]` mode. `velocity` and `bungee_guard` are accepted only when the global mode is the same, and forwarding proxy modes have further limits: see [per-server override](./proxy-forwarding#per-server-override). |
 | `send_proxy_protocol` | bool | `false` | Send HAProxy proxy protocol v1/v2 headers to the backend. |
 | `domain_rewrite` | string | `"none"` | Rewrite the domain in the Minecraft handshake before forwarding. |
 | `max_players` | integer | `0` | Maximum players allowed on this server. `0` means unlimited. |
@@ -182,9 +182,6 @@ favicon = "./icons/survival.png"
 version_name = "Survival 1.21"
 max_players = 100
 
-[motd.offline]
-text = "§cSurvival §7- §fOffline"
-
 [motd.sleeping]
 text = "§eSurvival §7- §fConnect to wake up!"
 version_name = "Server Sleeping"
@@ -202,7 +199,7 @@ text = "§6Survival §7- §fStopping..."
 text = "§cSurvival §7- §fUnreachable"
 ```
 
-Available states: `online`, `offline`, `sleeping`, `starting`, `crashed`, `stopping`, `unreachable`.
+Available states: `online`, `sleeping`, `starting`, `crashed`, `stopping`, `unreachable`.
 
 Each MOTD entry supports these fields:
 
@@ -211,6 +208,7 @@ Each MOTD entry supports these fields:
 | `text` | string | MOTD text. Supports Minecraft formatting codes (`§a`, `§b`, etc.). |
 | `favicon` | string | Path to a 64x64 PNG file, a base64-encoded image, or a URL. |
 | `version_name` | string | Version text shown in the client server list. |
+| `version_protocol` | integer | Protocol number shown in the client server list. A proxy-built MOTD defaults to the client's own protocol, so the version shows as compatible. On `online`, it replaces the backend's protocol. |
 | `max_players` | integer | Max player count displayed in the server list. |
 
 ### Server manager

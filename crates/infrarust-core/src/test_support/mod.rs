@@ -8,7 +8,7 @@ use infrarust_protocol::version::ProtocolVersion;
 
 use crate::error::CoreError;
 use crate::limbo::spawn::build_limbo_join_game;
-use crate::player::packets::encode_packet;
+use crate::util::packets::encode_packet;
 
 fn registry() -> &'static PacketRegistry {
     static REGISTRY: OnceLock<PacketRegistry> = OnceLock::new();
@@ -16,7 +16,7 @@ fn registry() -> &'static PacketRegistry {
 }
 
 pub fn join_game_frame(version: ProtocolVersion) -> Result<PacketFrame, CoreError> {
-    let join = build_limbo_join_game(version)?;
+    let join = build_limbo_join_game(version, false)?;
     encode_packet(&join, version, registry())
 }
 
@@ -24,5 +24,6 @@ mod plugin;
 mod plugin_context;
 mod services;
 
+pub use crate::session::client_bridge::ClientBridge;
 pub use plugin::TestPlugin;
 pub use plugin_context::{MockPluginContext, MockPluginContextFactory};

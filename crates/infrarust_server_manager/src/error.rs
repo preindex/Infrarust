@@ -46,6 +46,12 @@ pub enum ServerManagerError {
     #[error("invalid lifecycle policy for {server_id}: {reason}")]
     InvalidPolicy { server_id: String, reason: String },
 
+    #[error("server {server_id} is not being started again for another {retry_after:?}")]
+    StartThrottled {
+        server_id: String,
+        retry_after: std::time::Duration,
+    },
+
     #[error("shutdown in progress")]
     Shutdown,
 }
