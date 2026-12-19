@@ -16,12 +16,14 @@ use sha1::{Digest, Sha1};
 use tokio::sync::Semaphore;
 
 use infrarust_protocol::packets::login::{
-    CEncryptionRequest, EncryptionProof, ProfileKey, SEncryptionResponse,
+    CApplyOptions, CEncryptionRequest, EncryptionProof, ProfileKey, SEncryptionResponse,
+    SOptionsApplied,
 };
 use infrarust_protocol::registry::{DecodedPacket, PacketRegistry};
 use infrarust_protocol::version::{ConnectionState, Direction};
 
 use crate::auth::game_profile::GameProfile;
+use crate::auth::session_key_exchange::PendingExchange;
 use crate::error::CoreError;
 use crate::pipeline::preauth_frame::MAX_ENCRYPTION_RESPONSE_FRAME;
 use crate::session::client_bridge::ClientBridge;
@@ -146,6 +148,50 @@ impl MojangAuth {
         profile_key: Option<&ProfileKey>,
         registry: &PacketRegistry,
     ) -> Result<GameProfile, CoreError> {
+        let version = client.protocol_version();
+        if version.no_less_than(infrarust_protocol::version::ProtocolVersion::V26_4) {
+            let (pending, request) = PendingExchange::new(version.0, username)?;
+            client.send_packet(&request, registry).await?;
+            let frame = client
+                .read_preauth_frame(MAX_ENCRYPTION_RESPONSE_FRAME)
+                .await?
+                .ok_or(CoreError::ConnectionClosed)?;
+            let response = registry
+                .decode_as::<SEncryptionResponse>(&frame, version)?
+                .ok_or_else(|| CoreError::Auth("expected modern EncryptionResponse".to_string()))?;
+            let EncryptionProof::Session {
+                public_key,
+                signature,
+            } = response.proof
+            else {
+                return Err(CoreError::Auth("expected X25519 session proof".to_string()));
+            };
+            let keys = pending.finish(&public_key, &signature)?;
+            let profile = self.verify_session(username, &keys.server_id).await?;
+
+            client
+                .send_packet(&CApplyOptions { options: 0x01 }, registry)
+                .await?;
+            let frame = client
+                .read_preauth_frame(MAX_ENCRYPTION_RESPONSE_FRAME)
+                .await?
+                .ok_or(CoreError::ConnectionClosed)?;
+            if registry
+                .decode_as::<SOptionsApplied>(&frame, version)?
+                .is_none()
+            {
+                return Err(CoreError::Auth(
+                    "expected OptionsApplied before enabling encryption".to_string(),
+                ));
+            }
+            client.enable_encryption_with_ivs(
+                &keys.server_to_client_key,
+                &keys.server_to_client_iv,
+                &keys.client_to_server_key,
+                &keys.client_to_server_iv,
+            );
+            return Ok(profile);
+        }
         // Generate random verify token
         let verify_token: [u8; 4] = rand::random();
 
@@ -153,6 +199,7 @@ impl MojangAuth {
         let version = client.protocol_version();
         let enc_request = CEncryptionRequest {
             server_id: String::new(),
+            salt: 0,
             public_key: self.public_key_der.clone(),
             verify_token: verify_token.to_vec(),
             should_authenticate: true,
@@ -303,6 +350,11 @@ fn decrypt_and_check_freshness(
             })?;
 
             verify_challenge_signature(public_key, verify_token, *salt, signature)?;
+        }
+        EncryptionProof::Session { .. } => {
+            return Err(CoreError::Auth(
+                "session proof cannot be processed by the legacy RSA path".to_string(),
+            ));
         }
     }
 

@@ -52,6 +52,7 @@ impl Packet for CSystemChatMessage {
         V1_21_9 => 0x77,
         V26_1   => 0x79,
         V26_3   => 0x7C,
+        V26_4   => 0x7D,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

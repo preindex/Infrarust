@@ -235,15 +235,14 @@ impl PresentationIds {
     ) -> Option<PacketFrame> {
         let mut payload = frame.payload.as_ref();
         let decoded = match state {
-            ConnectionState::Config => {
-                CConfigTransfer::decode(&mut payload, self.version).map(|p| (p.host, p.port))
-            }
-            _ => CTransfer::decode(&mut payload, self.version).map(|p| (p.host, p.port)),
+            ConnectionState::Config => CConfigTransfer::decode(&mut payload, self.version)
+                .map(|p| (p.host, p.port, p.properties)),
+            _ => CTransfer::decode(&mut payload, self.version)
+                .map(|p| (p.host, p.port, p.properties)),
         };
-        let Some((host, port)) = decoded
-            .ok()
-            .and_then(|(host, port)| Some((host, u16::try_from(port).ok()?)))
-        else {
+        let Some((host, port, properties)) = decoded.ok().and_then(|(host, port, properties)| {
+            Some((host, u16::try_from(port).ok()?, properties))
+        }) else {
             tracing::debug!("dropping a backend transfer with an unreadable target");
             return None;
         };
@@ -272,11 +271,13 @@ impl PresentationIds {
                     ConnectionState::Config => CConfigTransfer {
                         host: host.clone(),
                         port,
+                        properties: properties.clone(),
                     }
                     .encode(&mut payload, self.version),
                     _ => CTransfer {
                         host: host.clone(),
                         port,
+                        properties: properties.clone(),
                     }
                     .encode(&mut payload, self.version),
                 };

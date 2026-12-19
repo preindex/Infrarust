@@ -44,6 +44,7 @@ impl Packet for CPlayerAbilities {
         V1_21_9 => 0x3E,
         V26_1   => 0x40,
         V26_3   => 0x41,
+        V26_4   => 0x42,
     ];
 
     fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {

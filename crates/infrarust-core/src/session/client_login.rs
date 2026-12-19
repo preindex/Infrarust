@@ -37,6 +37,17 @@ pub(crate) async fn complete_login_within(
     )
     .await?;
 
+    let options = if version.no_less_than(ProtocolVersion::V26_4) {
+        u8::from(client.encryption_enabled())
+            | if ctx.services.config.compression_threshold >= 0 {
+                0x02
+            } else {
+                0
+            }
+    } else {
+        0
+    };
+
     let profile = ctx.profile();
     let properties: Vec<Property> = profile
         .properties
@@ -54,6 +65,7 @@ pub(crate) async fn complete_login_within(
         &properties,
         version,
         registry,
+        options,
     )
     .await?;
 
@@ -68,6 +80,12 @@ pub(crate) async fn complete_login_within(
         })??;
     } else {
         client.set_state(ConnectionState::Play);
+    }
+
+    if version.no_less_than(ProtocolVersion::V26_4) {
+        if ctx.services.config.compression_threshold >= 0 {
+            client.set_compression(ctx.services.config.compression_threshold);
+        }
     }
 
     if let Some(threshold) = io.client.compression_threshold() {
@@ -91,8 +109,12 @@ async fn enable_compression(
         threshold: VarInt(threshold),
     };
     client.send_packet(&packet, registry).await?;
-    client.set_compression(threshold);
-    tracing::debug!(threshold, "client compression activated");
+    if version.less_than(ProtocolVersion::V26_4) {
+        client.set_compression(threshold);
+        tracing::debug!(threshold, "client compression activated");
+    } else {
+        tracing::debug!(threshold, "client compression threshold announced");
+    }
     Ok(())
 }
 
@@ -103,6 +125,7 @@ async fn send_login_success(
     properties: &[Property],
     version: ProtocolVersion,
     registry: &PacketRegistry,
+    options: u8,
 ) -> Result<(), CoreError> {
     static SESSION_ID: OnceLock<uuid::Uuid> = OnceLock::new();
 
@@ -115,6 +138,7 @@ async fn send_login_success(
         session_id: version
             .no_less_than(ProtocolVersion::V26_2)
             .then(|| *SESSION_ID.get_or_init(uuid::Uuid::new_v4)),
+        options,
     };
 
     client.send_packet(&login_success, registry).await?;

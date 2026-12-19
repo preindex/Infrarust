@@ -1442,6 +1442,7 @@ mod tests {
             conn.send(&CTransfer {
                 host: "evil.example.com".into(),
                 port: INVALID_PORT,
+                properties: Default::default(),
             })
             .await;
             conn.expect::<SAcknowledgeFinishConfig>().await;
@@ -1488,6 +1489,7 @@ mod tests {
             conn.send(&CConfigTransfer {
                 host: "evil.example.com".into(),
                 port: INVALID_PORT,
+                properties: Default::default(),
             })
             .await;
             conn.expect::<SLoginAcknowledged>().await;

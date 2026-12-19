@@ -15,6 +15,7 @@ pub mod text;
 ///   resolver returns SRV targets in absolute form (`mc.example.com.`)
 pub(crate) fn normalize_handshake(domain: &str) -> &str {
     let stripped = domain.find('\0').map_or(domain, |pos| &domain[..pos]);
+    let stripped = stripped.split_once('?').map_or(stripped, |(host, _)| host);
     stripped.trim_end_matches('.')
 }
 
@@ -59,6 +60,15 @@ mod tests {
         assert_eq!(host_suffix("mc.example.com\0FML2\0"), "\0FML2\0");
         assert_eq!(host_suffix("mc.example.com.\0FORGE"), "\0FORGE");
         assert_eq!(host_suffix("\0FML\0"), "\0FML\0");
+    }
+
+    #[test]
+    fn routing_discards_26_4_handshake_query_properties() {
+        assert_eq!(
+            normalize_handshake("mc.example.com?transfer=true\0keep=raw"),
+            "mc.example.com"
+        );
+        assert_eq!(normalize_handshake("mc.example.com.?x=1"), "mc.example.com");
     }
 
     #[test]

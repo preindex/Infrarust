@@ -210,6 +210,10 @@ impl<C: Cipher> FramedStream<C> {
 }
 
 impl FramedStream<Encryptable> {
+    pub fn encryption_enabled(&self) -> bool {
+        self.cipher.encrypt.is_some()
+    }
+
     pub fn enable_encryption(&mut self, key: &[u8; 16]) -> Result<(), CoreError> {
         if !self.decoder.read_buf_mut().is_empty() {
             return Err(CoreError::Auth(
@@ -221,5 +225,20 @@ impl FramedStream<Encryptable> {
             decrypt: Some(DecryptCipher::new(key)),
         };
         Ok(())
+    }
+
+    pub fn enable_encryption_with_ivs(
+        &mut self,
+        encrypt_key: &[u8; 16],
+        encrypt_iv: &[u8; 16],
+        decrypt_key: &[u8; 16],
+        decrypt_iv: &[u8; 16],
+    ) {
+        let mut decrypt = DecryptCipher::with_iv(decrypt_key, decrypt_iv);
+        decrypt.decrypt(self.decoder.read_buf_mut());
+        self.cipher = Encryptable {
+            encrypt: Some(EncryptCipher::with_iv(encrypt_key, encrypt_iv)),
+            decrypt: Some(decrypt),
+        };
     }
 }

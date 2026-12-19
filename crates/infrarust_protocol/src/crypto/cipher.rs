@@ -14,8 +14,13 @@ pub struct DecryptCipher {
 impl EncryptCipher {
     #[allow(clippy::expect_used)]
     pub fn new(key: &[u8; 16]) -> Self {
+        Self::with_iv(key, key)
+    }
+
+    #[allow(clippy::expect_used)]
+    pub fn with_iv(key: &[u8; 16], iv: &[u8; 16]) -> Self {
         Self {
-            inner: Cfb8Encryptor::<Aes128>::new_from_slices(key, key)
+            inner: Cfb8Encryptor::<Aes128>::new_from_slices(key, iv)
                 .expect("key and iv are always 16 bytes"),
         }
     }
@@ -28,9 +33,14 @@ impl EncryptCipher {
 impl DecryptCipher {
     #[allow(clippy::expect_used)]
     pub fn new(key: &[u8; 16]) -> Self {
+        Self::with_iv(key, key)
+    }
+
+    #[allow(clippy::expect_used)]
+    pub fn with_iv(key: &[u8; 16], iv: &[u8; 16]) -> Self {
         Self {
             cipher: Aes128::new_from_slice(key).expect("key is always 16 bytes"),
-            window: *key,
+            window: *iv,
         }
     }
 

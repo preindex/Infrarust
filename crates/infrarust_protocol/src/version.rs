@@ -42,6 +42,8 @@ const TABLE: &[(ProtocolVersion, &str)] = &[
     (ProtocolVersion::V26_1, "26.1"),
     (ProtocolVersion::V26_2, "26.2"),
     (ProtocolVersion::V26_3, "26.3"),
+    (ProtocolVersion::V26_4, "26.4"),
+    (ProtocolVersion::V26_4_1, "26.4.1"),
 ];
 
 const SUPPORTED_VERSIONS: [ProtocolVersion; TABLE.len()] = {
@@ -95,6 +97,8 @@ impl ProtocolVersion {
     pub const V26_1: Self = Self(775);
     pub const V26_2: Self = Self(776);
     pub const V26_3: Self = Self(777);
+    pub const V26_4: Self = Self(778);
+    pub const V26_4_1: Self = Self(779);
 
     pub const SUPPORTED: &[Self] = &SUPPORTED_VERSIONS;
 
@@ -404,7 +408,11 @@ mod tests {
             TABLE.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "the version table must be strictly ascending"
         );
-        assert_eq!(ProtocolVersion::HIGHEST_KNOWN, ProtocolVersion::V26_3);
+        assert_eq!(ProtocolVersion::V26_4, ProtocolVersion(778));
+        assert_eq!(ProtocolVersion::V26_4_1, ProtocolVersion(779));
+        assert_eq!(ProtocolVersion::V26_4.name(), "26.4");
+        assert_eq!(ProtocolVersion::V26_4_1.name(), "26.4.1");
+        assert_eq!(ProtocolVersion::HIGHEST_KNOWN, ProtocolVersion::V26_4_1);
     }
 
     #[test]

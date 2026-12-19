@@ -26,7 +26,12 @@ impl Packet for SHandshake {
 
     fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {
         let protocol_version = r.read_var_int()?;
-        let server_address = r.read_string_bounded(255)?;
+        let host_limit = if protocol_version.0 >= ProtocolVersion::V26_4.0 {
+            1024
+        } else {
+            255
+        };
+        let server_address = r.read_string_bounded(host_limit)?;
         let server_port = r.read_u16_be()?;
         let next_state_id = r.read_var_int()?;
 
@@ -127,6 +132,38 @@ mod tests {
         assert_eq!(decoded.server_address, "play.example.com");
         assert_eq!(decoded.server_port, 25565);
         assert_eq!(decoded.next_state, ConnectionState::Login);
+    }
+
+    #[test]
+    fn host_limit_expands_only_for_26_4_protocols() {
+        let make = |protocol| {
+            let mut bytes = Vec::new();
+            SHandshake {
+                protocol_version: VarInt(protocol),
+                server_address: "a".repeat(256),
+                server_port: 25565,
+                next_state: ConnectionState::Login,
+                transfer: false,
+            }
+            .encode(&mut bytes, ProtocolVersion::V1_7_2)
+            .unwrap();
+            bytes
+        };
+        assert!(SHandshake::decode(&mut make(777).as_slice(), ProtocolVersion::V1_7_2).is_err());
+        assert_eq!(
+            SHandshake::decode(&mut make(778).as_slice(), ProtocolVersion::V1_7_2)
+                .unwrap()
+                .server_address
+                .len(),
+            256
+        );
+        assert_eq!(
+            SHandshake::decode(&mut make(779).as_slice(), ProtocolVersion::V1_7_2)
+                .unwrap()
+                .server_address
+                .len(),
+            256
+        );
     }
 
     #[test]

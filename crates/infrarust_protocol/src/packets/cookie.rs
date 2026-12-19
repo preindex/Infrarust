@@ -12,6 +12,7 @@ define_twin_packets! {
             V1_21_9 => 0x76,
             V26_1   => 0x78,
             V26_3   => 0x7A,
+            V26_4   => 0x7B,
         ],
         #[derive(PartialEq, Eq)]
         CConfigStoreCookie: Config / Clientbound = ids![
@@ -43,6 +44,7 @@ define_twin_packets! {
         CCookieRequest: Play / Clientbound = ids![
             V1_20_5 => 0x16,
             V1_21_5 => 0x15,
+            V26_4   => 0x16,
         ],
         #[derive(PartialEq, Eq)]
         CConfigCookieRequest: Config / Clientbound = ids![

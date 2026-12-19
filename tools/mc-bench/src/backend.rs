@@ -119,6 +119,7 @@ async fn handle_conn(
         properties: Vec::new(),
         strict_error_handling: false,
         session_id: None,
+        options: 0,
     };
     let success_id = registry
         .get_packet_id::<CLoginSuccess>(version)

@@ -39,6 +39,7 @@ impl Packet for CTabListHeaderFooter {
         V1_21_9  => 0x78,
         V26_1    => 0x7A,
         V26_3   => 0x7D,
+        V26_4   => 0x7E,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

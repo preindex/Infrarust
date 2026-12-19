@@ -20,7 +20,7 @@ const T: Duration = DEFAULT_TIMEOUT;
 
 #[test]
 fn ad_hoc_matrices_end_at_the_limbo_protocol() {
-    assert_eq!(LIMBO, 777);
+    assert_eq!(LIMBO, 779);
 }
 
 async fn offline_login(version: ProtocolVersion) {
@@ -120,10 +120,7 @@ async fn client_only_rejected_by_the_session_server() {
         .await
         .unwrap();
 
-    let outcome = proxy
-        .client(ProtocolVersion(CURRENT))
-        .login("Mallory")
-        .await;
+    let outcome = proxy.client(ProtocolVersion::V26_3).login("Mallory").await;
     assert!(
         !matches!(outcome, Ok(LoginOutcome::Joined(_))),
         "{outcome:?}"
@@ -365,7 +362,7 @@ async fn recorder_sees_basic_lifecycle(version: ProtocolVersion) {
     proxy.shutdown().await.unwrap();
 }
 
-version_matrix!(recorder_sees_basic_lifecycle; p47 = 47, p340 = 340, p764 = 764, p777 = 777);
+version_matrix!(recorder_sees_basic_lifecycle; p47 = 47, p340 = 340, p764 = 764, p777 = 777, p778 = 778, p779 = 779);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_lifecycle_events() {
@@ -495,4 +492,4 @@ async fn scripted_plugin_hooks(version: ProtocolVersion) {
     proxy.shutdown().await.unwrap();
 }
 
-version_matrix!(scripted_plugin_hooks; p47 = 47, p764 = 764, p777 = 777);
+version_matrix!(scripted_plugin_hooks; p47 = 47, p764 = 764, p777 = 777, p778 = 778, p779 = 779);

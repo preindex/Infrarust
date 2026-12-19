@@ -392,6 +392,7 @@ async fn serve_login(
         session_id: version
             .no_less_than(ProtocolVersion::V26_2)
             .then(Uuid::new_v4),
+        options: 0,
     };
     send(&mut conn, &success, version).await?;
 

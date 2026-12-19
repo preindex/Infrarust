@@ -45,6 +45,7 @@ impl Packet for CSynchronizePlayerPosition {
         V1_21_9 => 0x46,
         V26_1   => 0x48,
         V26_3   => 0x49,
+        V26_4   => 0x4A,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

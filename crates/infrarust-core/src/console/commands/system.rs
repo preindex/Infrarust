@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(minecraft_range(&[ProtocolVersion::LEGACY]), None);
         assert_eq!(
             minecraft_range(ProtocolVersion::SUPPORTED).as_deref(),
-            Some("1.7.2 -> 26.3")
+            Some("1.7.2 -> 26.4.1")
         );
     }
 
@@ -530,7 +530,7 @@ mod tests {
             render(version_block()),
             format!(
                 "# Infrarust {VERSION}\n\
-                 | minecraft  1.7.2 -> 26.3\n\
+                 | minecraft  1.7.2 -> 26.4.1\n\
                  | platform   {}/{}",
                 std::env::consts::OS,
                 std::env::consts::ARCH

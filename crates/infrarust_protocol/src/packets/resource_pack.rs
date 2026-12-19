@@ -145,6 +145,7 @@ define_twin_packets! {
             V1_21_9 => 0x4F,
             V26_1   => 0x51,
             V26_3   => 0x52,
+            V26_4   => 0x53,
         ],
         #[derive(PartialEq, Eq)]
         CConfigResourcePackPush: Config / Clientbound = ids![
@@ -189,6 +190,7 @@ define_twin_packets! {
             V1_21_9 => 0x4E,
             V26_1   => 0x50,
             V26_3   => 0x51,
+            V26_4   => 0x52,
         ],
         #[derive(PartialEq, Eq)]
         CConfigResourcePackPop: Config / Clientbound = ids![

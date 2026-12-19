@@ -116,6 +116,7 @@ async fn an_early_acknowledgement_is_not_relayed(version: ProtocolVersion) {
         session_id: version
             .no_less_than(ProtocolVersion::V26_2)
             .then(uuid::Uuid::new_v4),
+        options: 0,
     };
     backend_conn.send_packet(&success).await.unwrap();
     let frame = tokio::time::timeout(T, conn.read_frame())

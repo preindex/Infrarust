@@ -60,6 +60,8 @@ const C_TAB_LIST_HEADER_FOOTER: &[(i32, Option<i32>)] = &[
     (775, Some(0x7A)),
     (776, Some(0x7A)),
     (777, Some(0x7D)),
+    (778, Some(0x7E)),
+    (779, Some(0x7E)),
 ];
 
 const C_RESOURCE_PACK: &[(i32, Option<i32>)] = &[
@@ -108,6 +110,8 @@ const C_RESOURCE_PACK: &[(i32, Option<i32>)] = &[
     (775, None),
     (776, None),
     (777, None),
+    (778, None),
+    (779, None),
 ];
 
 const C_RESOURCE_PACK_PUSH: &[(i32, Option<i32>)] = &[
@@ -156,6 +160,8 @@ const C_RESOURCE_PACK_PUSH: &[(i32, Option<i32>)] = &[
     (775, Some(0x51)),
     (776, Some(0x51)),
     (777, Some(0x52)),
+    (778, Some(0x53)),
+    (779, Some(0x53)),
 ];
 
 const C_RESOURCE_PACK_POP: &[(i32, Option<i32>)] = &[
@@ -204,6 +210,8 @@ const C_RESOURCE_PACK_POP: &[(i32, Option<i32>)] = &[
     (775, Some(0x50)),
     (776, Some(0x50)),
     (777, Some(0x51)),
+    (778, Some(0x52)),
+    (779, Some(0x52)),
 ];
 
 const S_RESOURCE_PACK_RESPONSE: &[(i32, Option<i32>)] = &[
@@ -252,6 +260,8 @@ const S_RESOURCE_PACK_RESPONSE: &[(i32, Option<i32>)] = &[
     (775, Some(0x31)),
     (776, Some(0x31)),
     (777, Some(0x32)),
+    (778, Some(0x32)),
+    (779, Some(0x32)),
 ];
 
 const C_CONFIG_RESOURCE_PACK: &[(i32, Option<i32>)] = &[
@@ -300,6 +310,8 @@ const C_CONFIG_RESOURCE_PACK: &[(i32, Option<i32>)] = &[
     (775, None),
     (776, None),
     (777, None),
+    (778, None),
+    (779, None),
 ];
 
 const C_CONFIG_RESOURCE_PACK_PUSH: &[(i32, Option<i32>)] = &[
@@ -348,6 +360,8 @@ const C_CONFIG_RESOURCE_PACK_PUSH: &[(i32, Option<i32>)] = &[
     (775, Some(0x09)),
     (776, Some(0x09)),
     (777, Some(0x09)),
+    (778, Some(0x09)),
+    (779, Some(0x09)),
 ];
 
 const C_CONFIG_RESOURCE_PACK_POP: &[(i32, Option<i32>)] = &[
@@ -396,6 +410,8 @@ const C_CONFIG_RESOURCE_PACK_POP: &[(i32, Option<i32>)] = &[
     (775, Some(0x08)),
     (776, Some(0x08)),
     (777, Some(0x08)),
+    (778, Some(0x08)),
+    (779, Some(0x08)),
 ];
 
 const S_CONFIG_RESOURCE_PACK_RESPONSE: &[(i32, Option<i32>)] = &[
@@ -444,6 +460,8 @@ const S_CONFIG_RESOURCE_PACK_RESPONSE: &[(i32, Option<i32>)] = &[
     (775, Some(0x06)),
     (776, Some(0x06)),
     (777, Some(0x06)),
+    (778, Some(0x06)),
+    (779, Some(0x06)),
 ];
 
 const C_STORE_COOKIE: &[(i32, Option<i32>)] = &[
@@ -492,6 +510,8 @@ const C_STORE_COOKIE: &[(i32, Option<i32>)] = &[
     (775, Some(0x78)),
     (776, Some(0x78)),
     (777, Some(0x7A)),
+    (778, Some(0x7B)),
+    (779, Some(0x7B)),
 ];
 
 const C_CONFIG_STORE_COOKIE: &[(i32, Option<i32>)] = &[
@@ -540,6 +560,8 @@ const C_CONFIG_STORE_COOKIE: &[(i32, Option<i32>)] = &[
     (775, Some(0x0A)),
     (776, Some(0x0A)),
     (777, Some(0x0B)),
+    (778, Some(0x0B)),
+    (779, Some(0x0B)),
 ];
 
 const C_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
@@ -588,6 +610,8 @@ const C_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
     (775, Some(0x15)),
     (776, Some(0x15)),
     (777, Some(0x15)),
+    (778, Some(0x16)),
+    (779, Some(0x16)),
 ];
 
 const C_CONFIG_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
@@ -636,6 +660,8 @@ const C_CONFIG_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
     (775, Some(0x00)),
     (776, Some(0x00)),
     (777, Some(0x00)),
+    (778, Some(0x00)),
+    (779, Some(0x00)),
 ];
 
 const C_LOGIN_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
@@ -684,6 +710,8 @@ const C_LOGIN_COOKIE_REQUEST: &[(i32, Option<i32>)] = &[
     (775, Some(0x05)),
     (776, Some(0x05)),
     (777, Some(0x05)),
+    (778, Some(0x05)),
+    (779, Some(0x05)),
 ];
 
 const S_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
@@ -732,6 +760,8 @@ const S_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
     (775, Some(0x15)),
     (776, Some(0x15)),
     (777, Some(0x15)),
+    (778, Some(0x15)),
+    (779, Some(0x15)),
 ];
 
 const S_CONFIG_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
@@ -780,6 +810,8 @@ const S_CONFIG_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
     (775, Some(0x01)),
     (776, Some(0x01)),
     (777, Some(0x01)),
+    (778, Some(0x01)),
+    (779, Some(0x01)),
 ];
 
 const S_LOGIN_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
@@ -828,6 +860,8 @@ const S_LOGIN_COOKIE_RESPONSE: &[(i32, Option<i32>)] = &[
     (775, Some(0x04)),
     (776, Some(0x04)),
     (777, Some(0x04)),
+    (778, Some(0x04)),
+    (779, Some(0x04)),
 ];
 
 const C_TRANSFER: &[(i32, Option<i32>)] = &[
@@ -876,6 +910,8 @@ const C_TRANSFER: &[(i32, Option<i32>)] = &[
     (775, Some(0x81)),
     (776, Some(0x81)),
     (777, Some(0x84)),
+    (778, Some(0x85)),
+    (779, Some(0x85)),
 ];
 
 const C_CONFIG_TRANSFER: &[(i32, Option<i32>)] = &[
@@ -924,6 +960,8 @@ const C_CONFIG_TRANSFER: &[(i32, Option<i32>)] = &[
     (775, Some(0x0B)),
     (776, Some(0x0B)),
     (777, Some(0x0C)),
+    (778, Some(0x0C)),
+    (779, Some(0x0C)),
 ];
 
 const C_CLEAR_TITLES: &[(i32, Option<i32>)] = &[
@@ -972,6 +1010,8 @@ const C_CLEAR_TITLES: &[(i32, Option<i32>)] = &[
     (775, Some(0x0E)),
     (776, Some(0x0E)),
     (777, Some(0x0E)),
+    (778, Some(0xF)),
+    (779, Some(0xF)),
 ];
 
 const C_BOSS_BAR: &[(i32, Option<i32>)] = &[
@@ -1020,6 +1060,8 @@ const C_BOSS_BAR: &[(i32, Option<i32>)] = &[
     (775, Some(0x09)),
     (776, Some(0x09)),
     (777, Some(0x09)),
+    (778, Some(0xA)),
+    (779, Some(0xA)),
 ];
 
 const C_TITLE_LEGACY: &[(i32, Option<i32>)] = &[
@@ -1068,6 +1110,8 @@ const C_TITLE_LEGACY: &[(i32, Option<i32>)] = &[
     (775, None),
     (776, None),
     (777, None),
+    (778, None),
+    (779, None),
 ];
 
 #[test]

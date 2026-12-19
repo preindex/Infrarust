@@ -74,6 +74,7 @@ pub enum NodeKind {
         name: String,
         parser: Parser,
         suggestions_type: Option<String>,
+        suggestion_literals: Vec<String>,
     },
 }
 
@@ -140,6 +141,7 @@ impl CommandNode {
                 name: name.to_string(),
                 parser,
                 suggestions_type: suggestions.map(String::from),
+                suggestion_literals: Vec::new(),
             },
             false,
         )
@@ -196,15 +198,21 @@ fn decode_node(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Comman
         NODE_TYPE_LITERAL => NodeKind::Literal {
             name: r.read_string()?,
         },
-        NODE_TYPE_ARGUMENT => NodeKind::Argument {
-            name: r.read_string()?,
-            parser: decode_parser(r, version)?,
-            suggestions_type: if flags & FLAG_SUGGESTIONS != 0 {
-                Some(r.read_string()?)
+        NODE_TYPE_ARGUMENT => {
+            let name = r.read_string()?;
+            let parser = decode_parser(r, version)?;
+            let (suggestions_type, suggestion_literals) = if flags & FLAG_SUGGESTIONS != 0 {
+                read_suggestion_provider(r, version)?
             } else {
-                None
-            },
-        },
+                (None, Vec::new())
+            };
+            NodeKind::Argument {
+                name,
+                parser,
+                suggestions_type,
+                suggestion_literals,
+            }
+        }
         node_type => {
             return Err(ProtocolError::invalid(format!(
                 "unknown command node type: {node_type}"
@@ -242,12 +250,84 @@ fn encode_node(
             name,
             parser,
             suggestions_type,
+            suggestion_literals,
         } => {
             w.write_string(name)?;
             encode_parser(parser, w, version)?;
             if let Some(suggestions) = suggestions_type {
-                w.write_string(suggestions)?;
+                write_suggestion_provider(w, suggestions, suggestion_literals, version)?;
             }
+        }
+    }
+    Ok(())
+}
+
+const SUGGESTION_PROVIDERS_26_4: [&str; 5] = [
+    "minecraft:ask_server",
+    "minecraft:available_sounds",
+    "minecraft:summonable_entities",
+    "minecraft:post_effects",
+    "minecraft:literal",
+];
+const MAX_LITERAL_SUGGESTIONS: usize = 1024;
+
+fn read_suggestion_provider(
+    r: &mut &[u8],
+    version: ProtocolVersion,
+) -> ProtocolResult<(Option<String>, Vec<String>)> {
+    if version.less_than(ProtocolVersion::V26_4) {
+        return Ok((Some(r.read_string()?), Vec::new()));
+    }
+    let id = r.read_var_int()?.0;
+    let name = usize::try_from(id)
+        .ok()
+        .and_then(|index| SUGGESTION_PROVIDERS_26_4.get(index))
+        .ok_or_else(|| ProtocolError::invalid(format!("unknown suggestion provider type {id}")))?;
+    if id != 4 {
+        return Ok((Some((*name).to_string()), Vec::new()));
+    }
+    let count = r.read_count("literal suggestion count")?;
+    if count > MAX_LITERAL_SUGGESTIONS {
+        return Err(ProtocolError::invalid(format!(
+            "literal suggestion count {count} exceeds {MAX_LITERAL_SUGGESTIONS}"
+        )));
+    }
+    let mut values = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        values.push(r.read_string()?);
+    }
+    Ok((Some((*name).to_string()), values))
+}
+
+fn write_suggestion_provider(
+    w: &mut (impl Write + ?Sized),
+    name: &str,
+    literals: &[String],
+    version: ProtocolVersion,
+) -> ProtocolResult<()> {
+    if version.less_than(ProtocolVersion::V26_4) {
+        w.write_string(if name == "minecraft:literal" {
+            "minecraft:ask_server"
+        } else {
+            name
+        })?;
+        return Ok(());
+    }
+    let id = SUGGESTION_PROVIDERS_26_4
+        .iter()
+        .position(|provider| *provider == name)
+        .unwrap_or(0);
+    w.write_var_int(&VarInt(id as i32))?;
+    if id == 4 {
+        if literals.len() > MAX_LITERAL_SUGGESTIONS {
+            return Err(ProtocolError::invalid(format!(
+                "literal suggestion count {} exceeds {MAX_LITERAL_SUGGESTIONS}",
+                literals.len()
+            )));
+        }
+        w.write_var_int(&VarInt(literals.len() as i32))?;
+        for literal in literals {
+            w.write_string(literal)?;
         }
     }
     Ok(())
@@ -310,9 +390,39 @@ fn read_parser_properties(
         "brigadier:float" | "brigadier:integer" => read_bounds(r, 4, &mut buf)?,
         "brigadier:double" | "brigadier:long" => read_bounds(r, 8, &mut buf)?,
         "brigadier:string" => r.read_var_int()?.encode(&mut buf)?,
+        "minecraft:vec2" | "minecraft:vec3" if version.no_less_than(ProtocolVersion::V26_4) => {
+            buf.push(u8::from(r.read_bool()?));
+        }
+        "minecraft:context_float_provider"
+        | "minecraft:context_int_provider"
+        | "minecraft:slot_source"
+        | "minecraft:loot_table"
+        | "minecraft:loot_predicate"
+        | "minecraft:loot_modifier"
+            if version.no_less_than(ProtocolVersion::V26_4) =>
+        {
+            r.read_var_int()?.encode(&mut buf)?
+        }
         "minecraft:entity" | "minecraft:score_holder" => buf.push(r.read_u8()?),
+        "minecraft:time" if version.no_less_than(ProtocolVersion::V26_4) => {
+            let flags = r.read_u8()?;
+            buf.push(flags);
+            for bound in [0x01, 0x02] {
+                if flags & bound != 0 {
+                    buf.extend_from_slice(&r.read_i32_be()?.to_be_bytes());
+                }
+            }
+        }
         "minecraft:time" if version.no_less_than(ProtocolVersion::V1_19_4) => {
             buf.extend_from_slice(&r.read_byte_array_bounded(4)?);
+        }
+        "minecraft:pattern" if version.no_less_than(ProtocolVersion::V26_4) => {
+            buf.write_string(&r.read_string()?)?;
+            let has_message = r.read_bool()?;
+            buf.write_bool(has_message)?;
+            if has_message {
+                buf.extend_from_slice(&super::common::read_nested_text_component(r, version)?);
+            }
         }
         "minecraft:resource_or_tag"
         | "minecraft:resource_or_tag_key"
@@ -375,6 +485,7 @@ impl Packet for CCommands {
         V1_19_4 => 0x10,
         V1_20_2 => 0x11,
         V1_21_5 => 0x10,
+        V26_4 => 0x11,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {
@@ -411,6 +522,22 @@ impl Packet for CCommands {
 
 pub fn string_parser(mode: i32, version: ProtocolVersion) -> ProtocolResult<Parser> {
     let mut props = Vec::new();
+    if version.no_less_than(ProtocolVersion::V26_4) {
+        let identifier = match mode {
+            0 => "minecraft:word",
+            1 => "minecraft:quoted_string",
+            2 => "minecraft:greedy_string",
+            _ => {
+                return Err(ProtocolError::invalid(format!(
+                    "invalid brigadier string mode: {mode}"
+                )));
+            }
+        };
+        return Ok(Parser::Named {
+            identifier: identifier.to_string(),
+            properties: props,
+        });
+    }
     VarInt(mode).encode(&mut props)?;
     Ok(if version.no_less_than(ProtocolVersion::V1_19) {
         Parser::Indexed {
@@ -488,6 +615,11 @@ mod tests {
             ),
             (ProtocolVersion::V26_3, "minecraft:dialog", 58),
             (ProtocolVersion::V26_3, "minecraft:uuid", 61),
+            (ProtocolVersion::V26_4, "brigadier:bool", 4),
+            (ProtocolVersion::V26_4, "minecraft:pattern", 41),
+            (ProtocolVersion::V26_4, "minecraft:time", 58),
+            (ProtocolVersion::V26_4, "minecraft:vec3", 61),
+            (ProtocolVersion::V26_4, "minecraft:word", 62),
         ];
         for (version, name, id) in cases {
             assert_eq!(
@@ -500,7 +632,7 @@ mod tests {
 
     #[test]
     fn parser_properties_follow_the_client_version() {
-        let cases: [(ProtocolVersion, &str, &[u8]); 6] = [
+        let cases: [(ProtocolVersion, &str, &[u8]); 8] = [
             (ProtocolVersion::V1_20_3, "minecraft:score_holder", &[0x01]),
             (ProtocolVersion::V1_21, "minecraft:time", &[0, 0, 0, 20]),
             (ProtocolVersion::V1_21, "minecraft:template_mirror", &[]),
@@ -511,6 +643,12 @@ mod tests {
             ),
             (ProtocolVersion::V26_3, "minecraft:dialog", &[]),
             (ProtocolVersion::V26_3, "minecraft:uuid", &[]),
+            (ProtocolVersion::V26_4, "minecraft:vec3", &[1]),
+            (
+                ProtocolVersion::V26_4,
+                "minecraft:time",
+                &[3, 0, 0, 0, 20, 0, 0, 0, 40],
+            ),
         ];
         for (version, name, properties) in cases {
             let id = named_parser_to_id(name, version).unwrap();
@@ -640,6 +778,61 @@ mod tests {
                 ..
             } if identifier == "brigadier:string"
         ));
+    }
+
+    #[test]
+    fn minecraft_26_4_string_argument_modes_use_separate_parser_ids() {
+        for (mode, expected) in [
+            (0, "minecraft:word"),
+            (1, "minecraft:quoted_string"),
+            (2, "minecraft:greedy_string"),
+        ] {
+            let parser = string_parser(mode, ProtocolVersion::V26_4).unwrap();
+            let pkt = CCommands {
+                nodes: vec![
+                    CommandNode {
+                        children: vec![1],
+                        ..CommandNode::root()
+                    },
+                    CommandNode::argument("arg", parser, None),
+                ],
+                root_index: 0,
+            };
+            let decoded = round_trip(&pkt, ProtocolVersion::V26_4);
+            assert!(
+                matches!(&decoded.nodes[1].kind, NodeKind::Argument { parser: Parser::Indexed { id, .. }, .. }
+                if indexed_parser_to_name(*id, ProtocolVersion::V26_4).unwrap() == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn minecraft_26_4_literal_suggestions_keep_their_values() {
+        let pkt = CCommands {
+            nodes: vec![
+                CommandNode {
+                    children: vec![1],
+                    ..CommandNode::root()
+                },
+                CommandNode {
+                    kind: NodeKind::Argument {
+                        name: "arg".into(),
+                        parser: string_parser(0, ProtocolVersion::V26_4).unwrap(),
+                        suggestions_type: Some("minecraft:literal".into()),
+                        suggestion_literals: vec!["one".into(), "two".into()],
+                    },
+                    executable: false,
+                    restricted: false,
+                    children: vec![],
+                    redirect_node: None,
+                },
+            ],
+            root_index: 0,
+        };
+        let decoded = round_trip(&pkt, ProtocolVersion::V26_4);
+        assert!(
+            matches!(&decoded.nodes[1].kind, NodeKind::Argument { suggestion_literals, .. } if suggestion_literals == &["one", "two"])
+        );
     }
 
     #[test]

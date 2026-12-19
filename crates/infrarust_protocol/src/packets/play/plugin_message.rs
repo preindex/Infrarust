@@ -38,6 +38,7 @@ define_twin_packets! {
         V1_20_2 => 0x18,
         V1_20_5 => 0x19,
         V1_21_5 => 0x18,
+        V26_4   => 0x19,
     ],
     serverbound_ids: ids![
         V1_7_2  => 0x17,

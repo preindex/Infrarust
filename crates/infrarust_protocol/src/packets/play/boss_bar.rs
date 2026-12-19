@@ -59,6 +59,7 @@ impl Packet for CBossBar {
         V1_19_4 => 0x0B,
         V1_20_2 => 0x0A,
         V1_21_5 => 0x09,
+        V26_4   => 0x0A,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

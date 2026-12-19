@@ -8,8 +8,8 @@ use infrarust_protocol::Packet;
 use infrarust_protocol::io::PacketFrame;
 use infrarust_protocol::packets::cookie::{CLoginCookieRequest, SLoginCookieResponse};
 use infrarust_protocol::packets::login::{
-    CEncryptionRequest, CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression,
-    SLoginPluginResponse,
+    CApplyOptions, CEncryptionRequest, CLoginDisconnect, CLoginPluginRequest, CLoginSuccess,
+    CSetCompression, SLoginPluginResponse, SOptionsApplied,
 };
 use infrarust_protocol::registry::PacketRegistry;
 use infrarust_protocol::version::{ConnectionState, ProtocolVersion};
@@ -94,11 +94,15 @@ pub(crate) async fn bridge_login(
         ids: LoginIds::resolve(ctx.registry(), ctx.version()),
         cookie_requests: 0,
         messages: LoginMessages::new(ctx, ServerId::new(server)),
+        announced_compression: None,
+        backend_compression: false,
     };
     let client = io.as_deref_mut().map(|io| &mut io.client);
     relay
         .run(ctx, client, backend, LoginClock::start(idle))
         .await?;
+    let activate_compression = relay.backend_compression;
+    let compression_threshold = relay.announced_compression;
     if relay.messages.awaits_client() {
         tracing::warn!(
             unanswered = relay.messages.unanswered(),
@@ -106,6 +110,14 @@ pub(crate) async fn bridge_login(
         );
     }
     acknowledge_login(ctx, backend).await?;
+    if activate_compression {
+        let threshold = compression_threshold.ok_or_else(|| {
+            CoreError::Protocol(infrarust_protocol::ProtocolError::invalid(
+                "backend enabled compression without announcing a threshold",
+            ))
+        })?;
+        backend.set_compression(threshold);
+    }
     let Some(io) = io else {
         return Ok(());
     };
@@ -133,6 +145,7 @@ struct LoginIds {
     cookie_request: Option<i32>,
     plugin_response: Option<i32>,
     cookie_response: Option<i32>,
+    apply_options: Option<i32>,
 }
 
 impl LoginIds {
@@ -146,6 +159,7 @@ impl LoginIds {
             cookie_request: registry.get_packet_id::<CLoginCookieRequest>(version),
             plugin_response: registry.get_packet_id::<SLoginPluginResponse>(version),
             cookie_response: registry.get_packet_id::<SLoginCookieResponse>(version),
+            apply_options: registry.get_packet_id::<CApplyOptions>(version),
         }
     }
 }
@@ -169,6 +183,8 @@ struct Relay<'a> {
     ids: LoginIds,
     cookie_requests: usize,
     messages: LoginMessages<'a>,
+    announced_compression: Option<i32>,
+    backend_compression: bool,
 }
 
 impl Relay<'_> {
@@ -228,6 +244,18 @@ impl Relay<'_> {
     ) -> Result<Progress, ConnectError> {
         let id = Some(frame.id);
         if id == self.ids.success {
+            if self.version.no_less_than(ProtocolVersion::V26_4) {
+                let success = CLoginSuccess::decode(&mut frame.payload.as_ref(), self.version)?;
+                if success.options & 0x02 != 0 && self.announced_compression.is_none() {
+                    return Err(
+                        CoreError::Protocol(infrarust_protocol::ProtocolError::invalid(
+                            "backend enabled compression without announcing a threshold",
+                        ))
+                        .into(),
+                    );
+                }
+                self.backend_compression = success.options & 0x02 != 0;
+            }
             if self.version.less_than(ProtocolVersion::V1_20_2) {
                 backend.set_state(ConnectionState::Play);
             }
@@ -236,11 +264,33 @@ impl Relay<'_> {
         }
         if id == self.ids.set_compression {
             let packet = CSetCompression::decode(&mut frame.payload.as_ref(), self.version)?;
-            backend.set_compression(packet.threshold.0);
+            if self.version.no_less_than(ProtocolVersion::V26_4) {
+                self.announced_compression = Some(packet.threshold.0);
+            } else {
+                backend.set_compression(packet.threshold.0);
+            }
             tracing::debug!(
                 threshold = packet.threshold.0,
-                "backend compression activated"
+                "backend compression threshold announced"
             );
+        } else if id == self.ids.apply_options {
+            let options = CApplyOptions::decode(&mut frame.payload.as_ref(), self.version)?.options;
+            if options & 0x01 != 0 {
+                return Err(backend.online_mode_refusal().into());
+            }
+            backend.send_packet(&SOptionsApplied, self.registry).await?;
+            if options & 0x02 != 0 {
+                let threshold = self.announced_compression.ok_or_else(|| {
+                    CoreError::Protocol(infrarust_protocol::ProtocolError::invalid(
+                        "backend enabled compression without announcing a threshold",
+                    ))
+                })?;
+                backend.set_compression(threshold);
+                tracing::debug!(
+                    threshold,
+                    "backend compression activated after OptionsApplied"
+                );
+            }
         } else if id == self.ids.disconnect {
             return Err(ConnectError::Kicked(Box::new(BackendKick::new(
                 frame,
@@ -579,6 +629,7 @@ mod tests {
             let (mut conn, _) = backend_login(&backend).await;
             conn.send(&CEncryptionRequest {
                 server_id: String::new(),
+                salt: 0,
                 public_key: vec![1; 162],
                 verify_token: vec![2; 4],
                 should_authenticate: true,

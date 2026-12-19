@@ -33,6 +33,7 @@ impl Packet for CSetCenterChunk {
         V1_21_9 => 0x5C,
         V26_1   => 0x5E,
         V26_3   => 0x60,
+        V26_4   => 0x61,
     ];
 
     fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {

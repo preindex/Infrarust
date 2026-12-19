@@ -20,6 +20,7 @@ define_twin_packets! {
             V1_21_9 => 0x70,
             V26_1   => 0x72,
             V26_3   => 0x74,
+            V26_4   => 0x75,
         ],
         CSetSubtitle: Clientbound = ids![
             V1_17   => 0x57,
@@ -35,6 +36,7 @@ define_twin_packets! {
             V1_21_9 => 0x6E,
             V26_1   => 0x70,
             V26_3   => 0x72,
+            V26_4   => 0x73,
         ],
     },
     state: ConnectionState::Play,
@@ -89,6 +91,7 @@ impl Packet for CSetTitleTimes {
         V1_21_9 => 0x71,
         V26_1   => 0x73,
         V26_3   => 0x75,
+        V26_4   => 0x76,
     ];
 
     fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {
@@ -232,6 +235,7 @@ impl Packet for CClearTitles {
         V1_19_4 => 0x0E,
         V1_20_2 => 0x0F,
         V1_21_5 => 0x0E,
+        V26_4   => 0x0F,
     ];
 
     fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {

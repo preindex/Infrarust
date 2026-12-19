@@ -17,9 +17,9 @@ pub use cookie::{
 };
 pub use handshake::SHandshake;
 pub use login::{
-    CEncryptionRequest, CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression,
-    EncryptionProof, ProfileKey, Property, SEncryptionResponse, SLoginAcknowledged,
-    SLoginPluginResponse, SLoginStart,
+    CApplyOptions, CEncryptionRequest, CLoginDisconnect, CLoginPluginRequest, CLoginSuccess,
+    CSetCompression, EncryptionProof, ProfileKey, Property, SEncryptionResponse,
+    SLoginAcknowledged, SLoginPluginResponse, SLoginStart, SOptionsApplied,
 };
 pub use play::{
     ArgumentSignature, BossBarAction, CBossBar, CChatMessageLegacy, CChunkBatchFinished,

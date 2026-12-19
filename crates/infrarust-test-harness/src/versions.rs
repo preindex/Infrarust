@@ -2,17 +2,19 @@ use infrarust_protocol::version::ProtocolVersion;
 
 pub const CURRENT: i32 = ProtocolVersion::CURRENT.0;
 
-pub const LIMBO: i32 = 777;
+pub const LIMBO: i32 = 779;
 
 const _: () = assert!(LIMBO <= CURRENT);
 
-pub const LIFECYCLE: &[i32] = &[47, 340, 754, 762, 763, 764, 765, 766, 770, 774, 776, 777];
+pub const LIFECYCLE: &[i32] = &[
+    47, 340, 754, 762, 763, 764, 765, 766, 770, 774, 776, 777, 778, 779,
+];
 
-pub const SWITCH: &[i32] = &[47, 754, 763, 764, 766, LIMBO];
+pub const SWITCH: &[i32] = &[47, 754, 763, 764, 766, 777, 778, 779];
 
-pub const CHAT: &[i32] = &[340, 758, 760, 762, 770, CURRENT];
+pub const CHAT: &[i32] = &[340, 758, 760, 762, 770, 778, CURRENT];
 
-pub const TEXT: &[i32] = &[47, 764, 765, CURRENT];
+pub const TEXT: &[i32] = &[47, 764, 765, 778, CURRENT];
 
 pub fn versions(matrix: &[i32]) -> impl Iterator<Item = ProtocolVersion> + '_ {
     matrix.iter().copied().map(ProtocolVersion)
@@ -23,19 +25,22 @@ macro_rules! version_matrix {
     (LIFECYCLE, $body:ident) => {
         $crate::version_matrix!(@named LIFECYCLE, $body;
             p47 = 47, p340 = 340, p754 = 754, p762 = 762, p763 = 763, p764 = 764,
-            p765 = 765, p766 = 766, p770 = 770, p774 = 774, p776 = 776, p777 = 777);
+            p765 = 765, p766 = 766, p770 = 770, p774 = 774, p776 = 776, p777 = 777,
+            p778 = 778, p779 = 779);
     };
     (SWITCH, $body:ident) => {
         $crate::version_matrix!(@named SWITCH, $body;
-            p47 = 47, p754 = 754, p763 = 763, p764 = 764, p766 = 766, p777 = 777);
+            p47 = 47, p754 = 754, p763 = 763, p764 = 764, p766 = 766, p777 = 777,
+            p778 = 778, p779 = 779);
     };
     (CHAT, $body:ident) => {
         $crate::version_matrix!(@named CHAT, $body;
-            p340 = 340, p758 = 758, p760 = 760, p762 = 762, p770 = 770, p777 = 777);
+            p340 = 340, p758 = 758, p760 = 760, p762 = 762, p770 = 770, p778 = 778,
+            p779 = 779);
     };
     (TEXT, $body:ident) => {
         $crate::version_matrix!(@named TEXT, $body;
-            p47 = 47, p764 = 764, p765 = 765, p777 = 777);
+            p47 = 47, p764 = 764, p765 = 765, p778 = 778, p779 = 779);
     };
     (@named $matrix:ident, $body:ident; $($name:ident = $version:literal),+ $(,)?) => {
         mod $body {

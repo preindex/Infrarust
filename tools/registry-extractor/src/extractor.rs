@@ -12,7 +12,8 @@ use infrarust_protocol::packets::config::{
 };
 use infrarust_protocol::packets::handshake::SHandshake;
 use infrarust_protocol::packets::login::{
-    CLoginDisconnect, CLoginSuccess, CSetCompression, SLoginAcknowledged, SLoginStart,
+    CApplyOptions, CLoginDisconnect, CLoginSuccess, CSetCompression, SLoginAcknowledged,
+    SLoginStart, SOptionsApplied,
 };
 use infrarust_protocol::registry::{DecodedPacket, PacketRegistry, build_default_registry};
 use infrarust_protocol::version::{ConnectionState, Direction, ProtocolVersion};
@@ -77,6 +78,7 @@ pub async fn extract_registry_data(
     let mut state = ConnectionState::Login;
     let mut collected_registry_frames: Vec<FrameData> = Vec::new();
     let mut collected_known_packs: Option<FrameData> = None;
+    let mut announced_compression = None;
     let mut buf = BytesMut::with_capacity(8192);
 
     loop {
@@ -98,6 +100,7 @@ pub async fn extract_registry_data(
                         &mut stream,
                         &mut encoder,
                         &mut decoder,
+                        &mut announced_compression,
                     )
                     .await?;
                 }
@@ -146,6 +149,7 @@ async fn handle_login_frame(
     stream: &mut TcpStream,
     encoder: &mut PacketEncoder,
     decoder: &mut PacketDecoder,
+    announced_compression: &mut Option<i32>,
 ) -> anyhow::Result<()> {
     let decoded = registry.decode_frame(
         frame,
@@ -158,16 +162,41 @@ async fn handle_login_frame(
         DecodedPacket::Typed { packet, .. } => {
             if let Some(compression) = packet.as_any().downcast_ref::<CSetCompression>() {
                 tracing::debug!(threshold = compression.threshold.0, "Compression enabled");
-                decoder.set_compression(compression.threshold.0);
-                encoder.set_compression(compression.threshold.0);
+                if version.no_less_than(ProtocolVersion::V26_4) {
+                    *announced_compression = Some(compression.threshold.0);
+                } else {
+                    decoder.set_compression(compression.threshold.0);
+                    encoder.set_compression(compression.threshold.0);
+                }
                 return Ok(());
             }
 
-            if packet.as_any().downcast_ref::<CLoginSuccess>().is_some() {
+            if let Some(options) = packet.as_any().downcast_ref::<CApplyOptions>() {
+                send_packet(stream, encoder, &SOptionsApplied, registry, version).await?;
+                if options.options & 0x02 != 0 {
+                    let threshold = announced_compression.ok_or_else(|| {
+                        anyhow::anyhow!("server enabled compression without announcing a threshold")
+                    })?;
+                    decoder.set_compression(threshold);
+                    encoder.set_compression(threshold);
+                }
+                return Ok(());
+            }
+
+            if let Some(success) = packet.as_any().downcast_ref::<CLoginSuccess>() {
                 tracing::info!("LoginSuccess received, sending LoginAcknowledged");
 
                 if version.no_less_than(ProtocolVersion::V1_20_2) {
                     send_packet(stream, encoder, &SLoginAcknowledged, registry, version).await?;
+                    if version.no_less_than(ProtocolVersion::V26_4) && success.options & 0x02 != 0 {
+                        let threshold = announced_compression.ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "server enabled compression without announcing a threshold"
+                            )
+                        })?;
+                        decoder.set_compression(threshold);
+                        encoder.set_compression(threshold);
+                    }
                     *state = ConnectionState::Config;
                     tracing::info!("Transitioned to Config state");
                 } else {

@@ -160,6 +160,8 @@ async fn backend_transfers_are_intercepted(version: ProtocolVersion) {
     conn.send_packet(&CTransfer {
         host: "old.example.com".into(),
         port: 25565,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();
@@ -172,6 +174,8 @@ async fn backend_transfers_are_intercepted(version: ProtocolVersion) {
     conn.send_packet(&CTransfer {
         host: "blocked.example.com".into(),
         port: 25565,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();
@@ -192,6 +196,8 @@ async fn backend_transfers_are_intercepted(version: ProtocolVersion) {
     conn.send_packet(&CTransfer {
         host: "hub.example.com".into(),
         port: 25567,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();
@@ -658,6 +664,8 @@ async fn a_switch_configuration_phase_keeps_backend_requests(version: ProtocolVe
         .send_packet(&CConfigTransfer {
             host: "old.example.com".into(),
             port: 25565,
+
+            properties: Default::default(),
         })
         .await
         .unwrap();
@@ -727,6 +735,8 @@ async fn a_backends_configuration_requests_are_not_replayed_to_limbo_players() {
     conn.send_packet(&CConfigTransfer {
         host: "elsewhere.example.com".into(),
         port: 25565,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();

@@ -69,6 +69,7 @@ impl Packet for CSetContainerContent {
         V1_19_4 => 0x12,
         V1_20_2 => 0x13,
         V1_21_5 => 0x12,
+        V26_4   => 0x13,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

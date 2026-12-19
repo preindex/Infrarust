@@ -102,6 +102,7 @@ impl Packet for CJoinGame {
         V1_21_9 => 0x30,
         V26_1   => 0x31,
         V26_3   => 0x32,
+        V26_4   => 0x33,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {
@@ -162,9 +163,17 @@ fn decode_1_20_2_up(
     };
 
     let level_name = r.read_string()?;
-    let hashed_seed = r.read_i64_be()?;
+    let hashed_seed = if version.less_than(ProtocolVersion::V26_4) {
+        r.read_i64_be()?
+    } else {
+        0
+    };
     let (gamemode, previous_gamemode) = super::common::decode_game_modes(r, version)?;
-    let is_debug = r.read_bool()?;
+    let is_debug = if version.less_than(ProtocolVersion::V26_4) {
+        r.read_bool()?
+    } else {
+        false
+    };
     let is_flat = r.read_bool()?;
 
     let (death_dimension, death_position) = super::common::decode_death_location(r)?;
@@ -231,9 +240,13 @@ fn encode_1_20_2_up(
     }
 
     w.write_string(&pkt.level_name)?;
-    w.write_i64_be(pkt.hashed_seed)?;
+    if version.less_than(ProtocolVersion::V26_4) {
+        w.write_i64_be(pkt.hashed_seed)?;
+    }
     super::common::encode_game_modes(w, pkt.gamemode, pkt.previous_gamemode, version)?;
-    w.write_bool(pkt.is_debug)?;
+    if version.less_than(ProtocolVersion::V26_4) {
+        w.write_bool(pkt.is_debug)?;
+    }
     w.write_bool(pkt.is_flat)?;
 
     super::common::encode_death_location(w, pkt.death_dimension.as_deref(), pkt.death_position)?;

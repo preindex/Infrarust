@@ -404,6 +404,8 @@ async fn a_transfer_with_an_invalid_port_is_dropped(version: ProtocolVersion) {
     conn.send_packet(&CTransfer {
         host: "evil.example.com".into(),
         port: 70_000,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();
@@ -428,6 +430,8 @@ async fn a_configuration_transfer_with_an_invalid_port_is_dropped(version: Proto
     conn.send_packet(&CConfigTransfer {
         host: "evil.example.com".into(),
         port: 70_000,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();
@@ -480,6 +484,8 @@ async fn a_redirect_that_cannot_be_encoded_drops_the_transfer(version: ProtocolV
     conn.send_packet(&CTransfer {
         host: "evil.example.com".into(),
         port: 25565,
+
+        properties: Default::default(),
     })
     .await
     .unwrap();

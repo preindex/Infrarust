@@ -206,6 +206,7 @@ pub(crate) fn backend_success() -> CLoginSuccess {
         properties: vec![],
         strict_error_handling: false,
         session_id: None,
+        options: 0,
     }
 }
 

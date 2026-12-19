@@ -46,6 +46,7 @@ impl Packet for CDisconnect {
         V1_20_5 => 0x1D,
         V1_21_5 => 0x1C,
         V1_21_9 => 0x20,
+        V26_4   => 0x21,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

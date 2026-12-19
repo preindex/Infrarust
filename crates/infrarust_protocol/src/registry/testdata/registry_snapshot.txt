@@ -66,6 +66,16 @@ DEC config clientbound 777 0x02
 DEC config clientbound 777 0x03
 DEC config clientbound 777 0x07
 DEC config clientbound 777 0x0F
+DEC config clientbound 778 0x01
+DEC config clientbound 778 0x02
+DEC config clientbound 778 0x03
+DEC config clientbound 778 0x07
+DEC config clientbound 778 0x0F
+DEC config clientbound 779 0x01
+DEC config clientbound 779 0x02
+DEC config clientbound 779 0x03
+DEC config clientbound 779 0x07
+DEC config clientbound 779 0x0F
 DEC config serverbound 764 0x00
 DEC config serverbound 764 0x01
 DEC config serverbound 764 0x02
@@ -146,6 +156,18 @@ DEC config serverbound 777 0x02
 DEC config serverbound 777 0x03
 DEC config serverbound 777 0x06
 DEC config serverbound 777 0x07
+DEC config serverbound 778 0x00
+DEC config serverbound 778 0x01
+DEC config serverbound 778 0x02
+DEC config serverbound 778 0x03
+DEC config serverbound 778 0x06
+DEC config serverbound 778 0x07
+DEC config serverbound 779 0x00
+DEC config serverbound 779 0x01
+DEC config serverbound 779 0x02
+DEC config serverbound 779 0x03
+DEC config serverbound 779 0x06
+DEC config serverbound 779 0x07
 DEC handshake serverbound   4 0x00
 DEC handshake serverbound   5 0x00
 DEC handshake serverbound  47 0x00
@@ -184,6 +206,8 @@ DEC handshake serverbound 774 0x00
 DEC handshake serverbound 775 0x00
 DEC handshake serverbound 776 0x00
 DEC handshake serverbound 777 0x00
+DEC handshake serverbound 778 0x00
+DEC handshake serverbound 779 0x00
 DEC login clientbound   4 0x00
 DEC login clientbound   4 0x01
 DEC login clientbound   4 0x02
@@ -363,6 +387,18 @@ DEC login clientbound 777 0x01
 DEC login clientbound 777 0x02
 DEC login clientbound 777 0x03
 DEC login clientbound 777 0x04
+DEC login clientbound 778 0x00
+DEC login clientbound 778 0x01
+DEC login clientbound 778 0x02
+DEC login clientbound 778 0x03
+DEC login clientbound 778 0x04
+DEC login clientbound 778 0x06
+DEC login clientbound 779 0x00
+DEC login clientbound 779 0x01
+DEC login clientbound 779 0x02
+DEC login clientbound 779 0x03
+DEC login clientbound 779 0x04
+DEC login clientbound 779 0x06
 DEC login serverbound   4 0x00
 DEC login serverbound   4 0x01
 DEC login serverbound   5 0x00
@@ -494,6 +530,18 @@ DEC login serverbound 777 0x01
 DEC login serverbound 777 0x02
 DEC login serverbound 777 0x03
 DEC login serverbound 777 0x04
+DEC login serverbound 778 0x00
+DEC login serverbound 778 0x01
+DEC login serverbound 778 0x02
+DEC login serverbound 778 0x03
+DEC login serverbound 778 0x04
+DEC login serverbound 778 0x05
+DEC login serverbound 779 0x00
+DEC login serverbound 779 0x01
+DEC login serverbound 779 0x02
+DEC login serverbound 779 0x03
+DEC login serverbound 779 0x04
+DEC login serverbound 779 0x05
 DEC play clientbound   4 0x00
 DEC play clientbound   4 0x02
 DEC play clientbound   4 0x40
@@ -666,6 +714,16 @@ DEC play clientbound 777 0x10
 DEC play clientbound 777 0x20
 DEC play clientbound 777 0x2D
 DEC play clientbound 777 0x7C
+DEC play clientbound 778 0x10
+DEC play clientbound 778 0x11
+DEC play clientbound 778 0x21
+DEC play clientbound 778 0x2E
+DEC play clientbound 778 0x7D
+DEC play clientbound 779 0x10
+DEC play clientbound 779 0x11
+DEC play clientbound 779 0x21
+DEC play clientbound 779 0x2E
+DEC play clientbound 779 0x7D
 DEC play serverbound   4 0x00
 DEC play serverbound   4 0x01
 DEC play serverbound   4 0x15
@@ -937,6 +995,28 @@ DEC play serverbound 777 0x10
 DEC play serverbound 777 0x15
 DEC play serverbound 777 0x1C
 DEC play serverbound 777 0x32
+DEC play serverbound 778 0x06
+DEC play serverbound 778 0x07
+DEC play serverbound 778 0x08
+DEC play serverbound 778 0x09
+DEC play serverbound 778 0x0A
+DEC play serverbound 778 0x0E
+DEC play serverbound 778 0x0F
+DEC play serverbound 778 0x10
+DEC play serverbound 778 0x15
+DEC play serverbound 778 0x1C
+DEC play serverbound 778 0x32
+DEC play serverbound 779 0x06
+DEC play serverbound 779 0x07
+DEC play serverbound 779 0x08
+DEC play serverbound 779 0x09
+DEC play serverbound 779 0x0A
+DEC play serverbound 779 0x0E
+DEC play serverbound 779 0x0F
+DEC play serverbound 779 0x10
+DEC play serverbound 779 0x15
+DEC play serverbound 779 0x1C
+DEC play serverbound 779 0x32
 DEC status clientbound   4 0x00
 DEC status clientbound   4 0x01
 DEC status clientbound   5 0x00
@@ -1013,6 +1093,10 @@ DEC status clientbound 776 0x00
 DEC status clientbound 776 0x01
 DEC status clientbound 777 0x00
 DEC status clientbound 777 0x01
+DEC status clientbound 778 0x00
+DEC status clientbound 778 0x01
+DEC status clientbound 779 0x00
+DEC status clientbound 779 0x01
 DEC status serverbound   4 0x00
 DEC status serverbound   4 0x01
 DEC status serverbound   5 0x00
@@ -1089,6 +1173,10 @@ DEC status serverbound 776 0x00
 DEC status serverbound 776 0x01
 DEC status serverbound 777 0x00
 DEC status serverbound 777 0x01
+DEC status serverbound 778 0x00
+DEC status serverbound 778 0x01
+DEC status serverbound 779 0x00
+DEC status serverbound 779 0x01
 ENC config clientbound 764 CConfigDisconnect 0x01
 ENC config clientbound 764 CConfigPluginMessage 0x00
 ENC config clientbound 764 CConfigResourcePack 0x06
@@ -1248,6 +1336,30 @@ ENC config clientbound 777 CFinishConfig 0x03
 ENC config clientbound 777 CKnownPacks 0x0F
 ENC config clientbound 777 CRegistryData 0x07
 ENC config clientbound 777 CUpdateTags 0x0E
+ENC config clientbound 778 CConfigCookieRequest 0x00
+ENC config clientbound 778 CConfigDisconnect 0x02
+ENC config clientbound 778 CConfigPluginMessage 0x01
+ENC config clientbound 778 CConfigResourcePackPop 0x08
+ENC config clientbound 778 CConfigResourcePackPush 0x09
+ENC config clientbound 778 CConfigStoreCookie 0x0B
+ENC config clientbound 778 CConfigTransfer 0x0C
+ENC config clientbound 778 CFeatureFlags 0x0D
+ENC config clientbound 778 CFinishConfig 0x03
+ENC config clientbound 778 CKnownPacks 0x0F
+ENC config clientbound 778 CRegistryData 0x07
+ENC config clientbound 778 CUpdateTags 0x0E
+ENC config clientbound 779 CConfigCookieRequest 0x00
+ENC config clientbound 779 CConfigDisconnect 0x02
+ENC config clientbound 779 CConfigPluginMessage 0x01
+ENC config clientbound 779 CConfigResourcePackPop 0x08
+ENC config clientbound 779 CConfigResourcePackPush 0x09
+ENC config clientbound 779 CConfigStoreCookie 0x0B
+ENC config clientbound 779 CConfigTransfer 0x0C
+ENC config clientbound 779 CFeatureFlags 0x0D
+ENC config clientbound 779 CFinishConfig 0x03
+ENC config clientbound 779 CKnownPacks 0x0F
+ENC config clientbound 779 CRegistryData 0x07
+ENC config clientbound 779 CUpdateTags 0x0E
 ENC config serverbound 764 SAcknowledgeFinishConfig 0x02
 ENC config serverbound 764 SConfigClientInformation 0x00
 ENC config serverbound 764 SConfigPluginMessage 0x01
@@ -1328,6 +1440,18 @@ ENC config serverbound 777 SConfigCookieResponse 0x01
 ENC config serverbound 777 SConfigPluginMessage 0x02
 ENC config serverbound 777 SConfigResourcePackResponse 0x06
 ENC config serverbound 777 SKnownPacks 0x07
+ENC config serverbound 778 SAcknowledgeFinishConfig 0x03
+ENC config serverbound 778 SConfigClientInformation 0x00
+ENC config serverbound 778 SConfigCookieResponse 0x01
+ENC config serverbound 778 SConfigPluginMessage 0x02
+ENC config serverbound 778 SConfigResourcePackResponse 0x06
+ENC config serverbound 778 SKnownPacks 0x07
+ENC config serverbound 779 SAcknowledgeFinishConfig 0x03
+ENC config serverbound 779 SConfigClientInformation 0x00
+ENC config serverbound 779 SConfigCookieResponse 0x01
+ENC config serverbound 779 SConfigPluginMessage 0x02
+ENC config serverbound 779 SConfigResourcePackResponse 0x06
+ENC config serverbound 779 SKnownPacks 0x07
 ENC handshake serverbound   4 SHandshake 0x00
 ENC handshake serverbound   5 SHandshake 0x00
 ENC handshake serverbound  47 SHandshake 0x00
@@ -1366,6 +1490,8 @@ ENC handshake serverbound 774 SHandshake 0x00
 ENC handshake serverbound 775 SHandshake 0x00
 ENC handshake serverbound 776 SHandshake 0x00
 ENC handshake serverbound 777 SHandshake 0x00
+ENC handshake serverbound 778 SHandshake 0x00
+ENC handshake serverbound 779 SHandshake 0x00
 ENC login clientbound   4 CEncryptionRequest 0x01
 ENC login clientbound   4 CLoginDisconnect 0x00
 ENC login clientbound   4 CLoginSuccess 0x02
@@ -1557,6 +1683,20 @@ ENC login clientbound 777 CLoginDisconnect 0x00
 ENC login clientbound 777 CLoginPluginRequest 0x04
 ENC login clientbound 777 CLoginSuccess 0x02
 ENC login clientbound 777 CSetCompression 0x03
+ENC login clientbound 778 CApplyOptions 0x06
+ENC login clientbound 778 CEncryptionRequest 0x01
+ENC login clientbound 778 CLoginCookieRequest 0x05
+ENC login clientbound 778 CLoginDisconnect 0x00
+ENC login clientbound 778 CLoginPluginRequest 0x04
+ENC login clientbound 778 CLoginSuccess 0x02
+ENC login clientbound 778 CSetCompression 0x03
+ENC login clientbound 779 CApplyOptions 0x06
+ENC login clientbound 779 CEncryptionRequest 0x01
+ENC login clientbound 779 CLoginCookieRequest 0x05
+ENC login clientbound 779 CLoginDisconnect 0x00
+ENC login clientbound 779 CLoginPluginRequest 0x04
+ENC login clientbound 779 CLoginSuccess 0x02
+ENC login clientbound 779 CSetCompression 0x03
 ENC login serverbound   4 SEncryptionResponse 0x01
 ENC login serverbound   4 SLoginStart 0x00
 ENC login serverbound   5 SEncryptionResponse 0x01
@@ -1688,6 +1828,18 @@ ENC login serverbound 777 SLoginAcknowledged 0x03
 ENC login serverbound 777 SLoginCookieResponse 0x04
 ENC login serverbound 777 SLoginPluginResponse 0x02
 ENC login serverbound 777 SLoginStart 0x00
+ENC login serverbound 778 SEncryptionResponse 0x01
+ENC login serverbound 778 SLoginAcknowledged 0x03
+ENC login serverbound 778 SLoginCookieResponse 0x04
+ENC login serverbound 778 SLoginPluginResponse 0x02
+ENC login serverbound 778 SLoginStart 0x00
+ENC login serverbound 778 SOptionsApplied 0x05
+ENC login serverbound 779 SEncryptionResponse 0x01
+ENC login serverbound 779 SLoginAcknowledged 0x03
+ENC login serverbound 779 SLoginCookieResponse 0x04
+ENC login serverbound 779 SLoginPluginResponse 0x02
+ENC login serverbound 779 SLoginStart 0x00
+ENC login serverbound 779 SOptionsApplied 0x05
 ENC play clientbound   4 CChatMessageLegacy 0x02
 ENC play clientbound   4 CChunkData 0x21
 ENC play clientbound   4 CDisconnect 0x40
@@ -2530,6 +2682,64 @@ ENC play clientbound 777 CSystemChatMessage 0x7C
 ENC play clientbound 777 CTabCompleteResponse 0x0F
 ENC play clientbound 777 CTabListHeaderFooter 0x7D
 ENC play clientbound 777 CTransfer 0x84
+ENC play clientbound 778 CBossBar 0x0A
+ENC play clientbound 778 CChunkBatchFinished 0x0B
+ENC play clientbound 778 CChunkBatchStart 0x0C
+ENC play clientbound 778 CChunkData 0x2F
+ENC play clientbound 778 CClearTitles 0x0F
+ENC play clientbound 778 CCommands 0x11
+ENC play clientbound 778 CCookieRequest 0x16
+ENC play clientbound 778 CDisconnect 0x21
+ENC play clientbound 778 CGameEvent 0x28
+ENC play clientbound 778 CJoinGame 0x33
+ENC play clientbound 778 CKeepAlive 0x2E
+ENC play clientbound 778 CPlayerAbilities 0x42
+ENC play clientbound 778 CPluginMessage 0x19
+ENC play clientbound 778 CResourcePackPop 0x52
+ENC play clientbound 778 CResourcePackPush 0x53
+ENC play clientbound 778 CRespawn 0x55
+ENC play clientbound 778 CSetCenterChunk 0x61
+ENC play clientbound 778 CSetContainerContent 0x13
+ENC play clientbound 778 CSetDefaultSpawnPosition 0x64
+ENC play clientbound 778 CSetSubtitle 0x73
+ENC play clientbound 778 CSetTitle 0x75
+ENC play clientbound 778 CSetTitleTimes 0x76
+ENC play clientbound 778 CStartConfiguration 0x79
+ENC play clientbound 778 CStoreCookie 0x7B
+ENC play clientbound 778 CSynchronizePlayerPosition 0x4A
+ENC play clientbound 778 CSystemChatMessage 0x7D
+ENC play clientbound 778 CTabCompleteResponse 0x10
+ENC play clientbound 778 CTabListHeaderFooter 0x7E
+ENC play clientbound 778 CTransfer 0x85
+ENC play clientbound 779 CBossBar 0x0A
+ENC play clientbound 779 CChunkBatchFinished 0x0B
+ENC play clientbound 779 CChunkBatchStart 0x0C
+ENC play clientbound 779 CChunkData 0x2F
+ENC play clientbound 779 CClearTitles 0x0F
+ENC play clientbound 779 CCommands 0x11
+ENC play clientbound 779 CCookieRequest 0x16
+ENC play clientbound 779 CDisconnect 0x21
+ENC play clientbound 779 CGameEvent 0x28
+ENC play clientbound 779 CJoinGame 0x33
+ENC play clientbound 779 CKeepAlive 0x2E
+ENC play clientbound 779 CPlayerAbilities 0x42
+ENC play clientbound 779 CPluginMessage 0x19
+ENC play clientbound 779 CResourcePackPop 0x52
+ENC play clientbound 779 CResourcePackPush 0x53
+ENC play clientbound 779 CRespawn 0x55
+ENC play clientbound 779 CSetCenterChunk 0x61
+ENC play clientbound 779 CSetContainerContent 0x13
+ENC play clientbound 779 CSetDefaultSpawnPosition 0x64
+ENC play clientbound 779 CSetSubtitle 0x73
+ENC play clientbound 779 CSetTitle 0x75
+ENC play clientbound 779 CSetTitleTimes 0x76
+ENC play clientbound 779 CStartConfiguration 0x79
+ENC play clientbound 779 CStoreCookie 0x7B
+ENC play clientbound 779 CSynchronizePlayerPosition 0x4A
+ENC play clientbound 779 CSystemChatMessage 0x7D
+ENC play clientbound 779 CTabCompleteResponse 0x10
+ENC play clientbound 779 CTabListHeaderFooter 0x7E
+ENC play clientbound 779 CTransfer 0x85
 ENC play serverbound   4 SChatMessage 0x01
 ENC play serverbound   4 SClientInformation 0x15
 ENC play serverbound   4 SKeepAlive 0x00
@@ -2839,6 +3049,30 @@ ENC play serverbound 777 SKeepAlive 0x1C
 ENC play serverbound 777 SPluginMessage 0x16
 ENC play serverbound 777 SResourcePackResponse 0x32
 ENC play serverbound 777 STabCompleteRequest 0x0F
+ENC play serverbound 778 SAcknowledgeConfiguration 0x10
+ENC play serverbound 778 SChatAcknowledgement 0x06
+ENC play serverbound 778 SChatCommand 0x07
+ENC play serverbound 778 SChatCommandSigned 0x08
+ENC play serverbound 778 SChatMessage 0x09
+ENC play serverbound 778 SChatSessionUpdate 0x0A
+ENC play serverbound 778 SClientInformation 0x0E
+ENC play serverbound 778 SCookieResponse 0x15
+ENC play serverbound 778 SKeepAlive 0x1C
+ENC play serverbound 778 SPluginMessage 0x16
+ENC play serverbound 778 SResourcePackResponse 0x32
+ENC play serverbound 778 STabCompleteRequest 0x0F
+ENC play serverbound 779 SAcknowledgeConfiguration 0x10
+ENC play serverbound 779 SChatAcknowledgement 0x06
+ENC play serverbound 779 SChatCommand 0x07
+ENC play serverbound 779 SChatCommandSigned 0x08
+ENC play serverbound 779 SChatMessage 0x09
+ENC play serverbound 779 SChatSessionUpdate 0x0A
+ENC play serverbound 779 SClientInformation 0x0E
+ENC play serverbound 779 SCookieResponse 0x15
+ENC play serverbound 779 SKeepAlive 0x1C
+ENC play serverbound 779 SPluginMessage 0x16
+ENC play serverbound 779 SResourcePackResponse 0x32
+ENC play serverbound 779 STabCompleteRequest 0x0F
 ENC status clientbound   4 CPingResponse 0x01
 ENC status clientbound   4 CStatusResponse 0x00
 ENC status clientbound   5 CPingResponse 0x01
@@ -2915,6 +3149,10 @@ ENC status clientbound 776 CPingResponse 0x01
 ENC status clientbound 776 CStatusResponse 0x00
 ENC status clientbound 777 CPingResponse 0x01
 ENC status clientbound 777 CStatusResponse 0x00
+ENC status clientbound 778 CPingResponse 0x01
+ENC status clientbound 778 CStatusResponse 0x00
+ENC status clientbound 779 CPingResponse 0x01
+ENC status clientbound 779 CStatusResponse 0x00
 ENC status serverbound   4 SPingRequest 0x01
 ENC status serverbound   4 SStatusRequest 0x00
 ENC status serverbound   5 SPingRequest 0x01
@@ -2991,3 +3229,7 @@ ENC status serverbound 776 SPingRequest 0x01
 ENC status serverbound 776 SStatusRequest 0x00
 ENC status serverbound 777 SPingRequest 0x01
 ENC status serverbound 777 SStatusRequest 0x00
+ENC status serverbound 778 SPingRequest 0x01
+ENC status serverbound 778 SStatusRequest 0x00
+ENC status serverbound 779 SPingRequest 0x01
+ENC status serverbound 779 SStatusRequest 0x00

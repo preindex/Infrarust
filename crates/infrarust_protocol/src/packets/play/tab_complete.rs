@@ -83,6 +83,7 @@ impl Packet for CTabCompleteResponse {
         V1_19_4 => 0x0F,
         V1_20_2 => 0x10,
         V1_21_5 => 0x0F,
+        V26_4   => 0x10,
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {

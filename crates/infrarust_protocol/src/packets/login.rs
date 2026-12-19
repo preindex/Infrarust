@@ -187,6 +187,8 @@ impl Packet for SLoginStart {
 #[derive(Debug, Clone)]
 pub struct CEncryptionRequest {
     pub server_id: String,
+    /// 26.4+: salt for the X25519 key exchange.
+    pub salt: i64,
     pub public_key: Vec<u8>,
     pub verify_token: Vec<u8>,
     pub should_authenticate: bool,
@@ -202,6 +204,19 @@ impl Packet for CEncryptionRequest {
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {
+        if version.no_less_than(ProtocolVersion::V26_4) {
+            let salt = r.read_i64_be()?;
+            let server_id = r.read_string_bounded(20)?;
+            let public_key = r.read_byte_array(384)?;
+            let should_authenticate = r.read_bool()?;
+            return Ok(Self {
+                server_id,
+                salt,
+                public_key,
+                verify_token: Vec::new(),
+                should_authenticate,
+            });
+        }
         let server_id = r.read_string_bounded(20)?;
 
         let (public_key, verify_token) = if version.no_less_than(ProtocolVersion::V1_8) {
@@ -222,6 +237,7 @@ impl Packet for CEncryptionRequest {
 
         Ok(Self {
             server_id,
+            salt: 0,
             public_key,
             verify_token,
             should_authenticate,
@@ -233,6 +249,13 @@ impl Packet for CEncryptionRequest {
         w: &mut (impl std::io::Write + ?Sized),
         version: ProtocolVersion,
     ) -> ProtocolResult<()> {
+        if version.no_less_than(ProtocolVersion::V26_4) {
+            w.write_i64_be(self.salt)?;
+            w.write_string(&self.server_id)?;
+            w.write_byte_array(&self.public_key)?;
+            w.write_bool(self.should_authenticate)?;
+            return Ok(());
+        }
         w.write_string(&self.server_id)?;
 
         if version.no_less_than(ProtocolVersion::V1_8) {
@@ -254,7 +277,14 @@ impl Packet for CEncryptionRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncryptionProof {
     VerifyToken(Vec<u8>),
-    Signature { salt: i64, signature: Vec<u8> },
+    Signature {
+        salt: i64,
+        signature: Vec<u8>,
+    },
+    Session {
+        public_key: Vec<u8>,
+        signature: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +303,21 @@ impl Packet for SEncryptionResponse {
     ];
 
     fn decode(r: &mut &[u8], version: ProtocolVersion) -> ProtocolResult<Self> {
+        if version.no_less_than(ProtocolVersion::V26_4) {
+            let public_key = r.read_byte_array(384)?;
+            if r.len() != 32 {
+                return Err(ProtocolError::invalid(
+                    "26.4 encryption proof must be 32 bytes",
+                ));
+            }
+            return Ok(Self {
+                shared_secret: Vec::new(),
+                proof: EncryptionProof::Session {
+                    public_key,
+                    signature: r.to_vec(),
+                },
+            });
+        }
         if version.no_less_than(ProtocolVersion::V1_8) {
             let shared_secret = r.read_byte_array(128)?;
 
@@ -312,6 +357,25 @@ impl Packet for SEncryptionResponse {
         w: &mut (impl std::io::Write + ?Sized),
         version: ProtocolVersion,
     ) -> ProtocolResult<()> {
+        if version.no_less_than(ProtocolVersion::V26_4) {
+            let EncryptionProof::Session {
+                public_key,
+                signature,
+            } = &self.proof
+            else {
+                return Err(ProtocolError::invalid(
+                    "26.4 encryption response requires a session proof",
+                ));
+            };
+            w.write_byte_array(public_key)?;
+            if signature.len() != 32 {
+                return Err(ProtocolError::invalid(
+                    "26.4 encryption proof must be 32 bytes",
+                ));
+            }
+            w.write_all(signature)?;
+            return Ok(());
+        }
         let signed_band = version.no_less_than(ProtocolVersion::V1_19)
             && version.less_than(ProtocolVersion::V1_19_3);
 
@@ -334,6 +398,11 @@ impl Packet for SEncryptionResponse {
                     w.write_bool(false)?;
                     w.write_i64_be(*salt)?;
                     w.write_byte_array(signature)?;
+                }
+                EncryptionProof::Session { .. } => {
+                    return Err(ProtocolError::invalid(
+                        "session proof is only valid for 26.4+",
+                    ));
                 }
             }
         } else {
@@ -386,6 +455,8 @@ pub struct CLoginSuccess {
     pub properties: Vec<Property>,
     pub strict_error_handling: bool,
     pub session_id: Option<uuid::Uuid>,
+    /// 26.4+: bit flags for encryption and compression activation.
+    pub options: u8,
 }
 
 impl Packet for CLoginSuccess {
@@ -449,12 +520,18 @@ impl Packet for CLoginSuccess {
             None
         };
 
+        let options = if version.no_less_than(ProtocolVersion::V26_4) {
+            r.read_u8()?
+        } else {
+            0
+        };
         Ok(Self {
             uuid,
             username,
             properties,
             strict_error_handling,
             session_id,
+            options,
         })
     }
 
@@ -500,6 +577,59 @@ impl Packet for CLoginSuccess {
             w.write_uuid(&session_id)?;
         }
 
+        if version.no_less_than(ProtocolVersion::V26_4) {
+            w.write_u8(self.options)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Connection options switched on after the peer acknowledges them.
+#[derive(Debug, Clone)]
+pub struct CApplyOptions {
+    pub options: u8,
+}
+
+impl Packet for CApplyOptions {
+    const NAME: &'static str = "CApplyOptions";
+    const STATE: ConnectionState = ConnectionState::Login;
+    const DIRECTION: Direction = Direction::Clientbound;
+    const IDS: &'static [PacketMapping] = ids![V26_4 => 0x06];
+
+    fn decode(r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {
+        Ok(Self {
+            options: r.read_u8()?,
+        })
+    }
+
+    fn encode(
+        &self,
+        w: &mut (impl std::io::Write + ?Sized),
+        _version: ProtocolVersion,
+    ) -> ProtocolResult<()> {
+        w.write_u8(self.options)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SOptionsApplied;
+
+impl Packet for SOptionsApplied {
+    const NAME: &'static str = "SOptionsApplied";
+    const STATE: ConnectionState = ConnectionState::Login;
+    const DIRECTION: Direction = Direction::Serverbound;
+    const IDS: &'static [PacketMapping] = ids![V26_4 => 0x05];
+
+    fn decode(_r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {
+        Ok(Self)
+    }
+    fn encode(
+        &self,
+        _w: &mut (impl std::io::Write + ?Sized),
+        _version: ProtocolVersion,
+    ) -> ProtocolResult<()> {
         Ok(())
     }
 }
@@ -678,6 +808,7 @@ mod tests {
             properties: Vec::new(),
             strict_error_handling: false,
             session_id: None,
+            options: 0,
         };
         let decoded = round_trip(&pkt, ProtocolVersion::V1_8);
         assert_eq!(decoded.uuid, uuid);
@@ -705,6 +836,7 @@ mod tests {
             ],
             strict_error_handling: false,
             session_id: None,
+            options: 0,
         };
         let decoded = round_trip(&pkt, ProtocolVersion::V1_19);
         assert_eq!(decoded.uuid, uuid);
@@ -743,6 +875,7 @@ mod tests {
             properties: Vec::new(),
             strict_error_handling: true,
             session_id: None,
+            options: 0,
         };
         let decoded = round_trip(&pkt, ProtocolVersion::V1_20_5);
         assert!(decoded.strict_error_handling);
@@ -761,10 +894,70 @@ mod tests {
             properties: Vec::new(),
             strict_error_handling: false,
             session_id: Some(session_id),
+            options: 0,
         };
 
         let decoded = round_trip(&pkt, ProtocolVersion::V26_2);
         assert_eq!(decoded.session_id, Some(session_id));
+    }
+
+    #[test]
+    fn login_success_26_4_appends_the_options_byte_after_session_id() {
+        let pkt = CLoginSuccess {
+            uuid: uuid::Uuid::from_u128(1),
+            username: "Notch".into(),
+            properties: vec![],
+            strict_error_handling: false,
+            session_id: Some(uuid::Uuid::from_u128(2)),
+            options: 3,
+        };
+        let mut bytes = Vec::new();
+        pkt.encode(&mut bytes, ProtocolVersion::V26_4).unwrap();
+        assert_eq!(bytes.last(), Some(&3));
+        assert_eq!(
+            CLoginSuccess::decode(&mut bytes.as_slice(), ProtocolVersion::V26_4)
+                .unwrap()
+                .options,
+            3
+        );
+    }
+
+    #[test]
+    fn modern_encryption_packets_match_the_26_4_layout() {
+        let request = CEncryptionRequest {
+            server_id: "server".into(),
+            salt: -2,
+            public_key: vec![0xAA; 44],
+            verify_token: vec![],
+            should_authenticate: true,
+        };
+        let mut bytes = Vec::new();
+        request.encode(&mut bytes, ProtocolVersion::V26_4).unwrap();
+        assert_eq!(&bytes[..8], &(-2i64).to_be_bytes());
+        let decoded =
+            CEncryptionRequest::decode(&mut bytes.as_slice(), ProtocolVersion::V26_4).unwrap();
+        assert_eq!(decoded.server_id, "server");
+        assert_eq!(decoded.salt, -2);
+        assert_eq!(decoded.public_key, vec![0xAA; 44]);
+
+        let response = SEncryptionResponse {
+            shared_secret: vec![],
+            proof: EncryptionProof::Session {
+                public_key: vec![0xBB; 44],
+                signature: vec![0xCC; 32],
+            },
+        };
+        let mut bytes = Vec::new();
+        response.encode(&mut bytes, ProtocolVersion::V26_4).unwrap();
+        assert_eq!(bytes.len(), 1 + 44 + 32);
+        assert_eq!(
+            SEncryptionResponse::decode(&mut bytes.as_slice(), ProtocolVersion::V26_4)
+                .unwrap()
+                .proof,
+            response.proof
+        );
+        let mut malformed: &[u8] = &[0x00, 0x01];
+        assert!(SEncryptionResponse::decode(&mut malformed, ProtocolVersion::V26_4).is_err());
     }
 
     #[test]
@@ -776,6 +969,7 @@ mod tests {
             properties: Vec::new(),
             strict_error_handling: false,
             session_id: None,
+            options: 0,
         };
         let decoded = round_trip(&pkt, ProtocolVersion::V1_16);
         assert_eq!(decoded.uuid, uuid);
@@ -786,6 +980,7 @@ mod tests {
     fn test_encryption_request_v1_8() {
         let pkt = CEncryptionRequest {
             server_id: String::new(),
+            salt: 0,
             public_key: vec![1, 2, 3, 4, 5],
             verify_token: vec![10, 20, 30, 40],
             should_authenticate: true,
@@ -801,6 +996,7 @@ mod tests {
     fn test_encryption_request_v1_20_5_with_should_authenticate() {
         let pkt = CEncryptionRequest {
             server_id: String::new(),
+            salt: 0,
             public_key: vec![1, 2, 3],
             verify_token: vec![4, 5, 6],
             should_authenticate: false,

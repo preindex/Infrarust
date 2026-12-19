@@ -287,6 +287,7 @@ impl FakeClient {
             replies: self.replies.clone(),
             acks_configuration: self.acks_configuration,
             answers_keepalives: self.answers_keepalives,
+            announced_compression: None,
         };
         let driver = TaskGuard(tokio::spawn(driver.run()));
 
@@ -369,6 +370,7 @@ struct Driver {
     replies: ClientReplies,
     acks_configuration: bool,
     answers_keepalives: bool,
+    announced_compression: Option<i32>,
 }
 
 impl Driver {
@@ -446,8 +448,12 @@ impl Driver {
         if wire::is::<CSetCompression>(&frame, version) {
             let packet = wire::decode::<CSetCompression>(&frame, version)?;
             let threshold = (packet.threshold.0 >= 0).then_some(packet.threshold.0);
-            self.reader.set_compression(threshold);
-            self.writer.lock().await.set_compression(threshold);
+            if version.less_than(ProtocolVersion::V26_4) {
+                self.reader.set_compression(threshold);
+                self.writer.lock().await.set_compression(threshold);
+            } else {
+                self.announced_compression = threshold;
+            }
             return Ok(Flow::Continue);
         }
         if wire::is::<CLoginPluginRequest>(&frame, version) {
@@ -470,6 +476,15 @@ impl Driver {
             self.emit(ClientEvent::LoginSucceeded(success.uuid, success.username));
             if version.no_less_than(ProtocolVersion::V1_20_2) {
                 self.send(&SLoginAcknowledged).await?;
+                if version.no_less_than(ProtocolVersion::V26_4) && success.options & 0x02 != 0 {
+                    let threshold = self.announced_compression.ok_or_else(|| {
+                        HarnessError::Unexpected(
+                            "compression enabled without an announced threshold".to_string(),
+                        )
+                    })?;
+                    self.reader.set_compression(Some(threshold));
+                    self.writer.lock().await.set_compression(Some(threshold));
+                }
                 self.state = ConnectionState::Config;
                 self.greet(ConnectionState::Config).await?;
             } else {

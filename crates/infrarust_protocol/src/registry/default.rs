@@ -1,22 +1,23 @@
 use std::any::TypeId;
 
 use crate::packets::{
-    CBossBar, CChatMessageLegacy, CChunkBatchFinished, CChunkBatchStart, CChunkData, CClearTitles,
-    CCommands, CConfigCookieRequest, CConfigDisconnect, CConfigPluginMessage, CConfigResourcePack,
-    CConfigResourcePackPop, CConfigResourcePackPush, CConfigStoreCookie, CConfigTransfer,
-    CCookieRequest, CDisconnect, CEncryptionRequest, CFeatureFlags, CFinishConfig, CGameEvent,
-    CJoinGame, CKeepAlive, CKnownPacks, CLoginCookieRequest, CLoginDisconnect, CLoginPluginRequest,
-    CLoginSuccess, CPingResponse, CPlayerAbilities, CPluginMessage, CRegistryData, CResourcePack,
-    CResourcePackPop, CResourcePackPush, CRespawn, CSetCenterChunk, CSetCompression,
-    CSetContainerContent, CSetDefaultSpawnPosition, CSetSubtitle, CSetTitle, CSetTitleTimes,
-    CStartConfiguration, CStatusResponse, CStoreCookie, CSynchronizePlayerPosition,
+    CApplyOptions, CBossBar, CChatMessageLegacy, CChunkBatchFinished, CChunkBatchStart, CChunkData,
+    CClearTitles, CCommands, CConfigCookieRequest, CConfigDisconnect, CConfigPluginMessage,
+    CConfigResourcePack, CConfigResourcePackPop, CConfigResourcePackPush, CConfigStoreCookie,
+    CConfigTransfer, CCookieRequest, CDisconnect, CEncryptionRequest, CFeatureFlags, CFinishConfig,
+    CGameEvent, CJoinGame, CKeepAlive, CKnownPacks, CLoginCookieRequest, CLoginDisconnect,
+    CLoginPluginRequest, CLoginSuccess, CPingResponse, CPlayerAbilities, CPluginMessage,
+    CRegistryData, CResourcePack, CResourcePackPop, CResourcePackPush, CRespawn, CSetCenterChunk,
+    CSetCompression, CSetContainerContent, CSetDefaultSpawnPosition, CSetSubtitle, CSetTitle,
+    CSetTitleTimes, CStartConfiguration, CStatusResponse, CStoreCookie, CSynchronizePlayerPosition,
     CSystemChatMessage, CTabCompleteResponse, CTabListHeaderFooter, CTitleLegacy, CTransfer,
     CUpdateTags, Packet, PacketMapping, SAcknowledgeConfiguration, SAcknowledgeFinishConfig,
     SChatAcknowledgement, SChatCommand, SChatCommandSigned, SChatMessage, SChatSessionUpdate,
     SClientInformation, SConfigClientInformation, SConfigCookieResponse, SConfigPluginMessage,
     SConfigResourcePackResponse, SCookieResponse, SEncryptionResponse, SHandshake, SKeepAlive,
     SKnownPacks, SLoginAcknowledged, SLoginCookieResponse, SLoginPluginResponse, SLoginStart,
-    SPingRequest, SPluginMessage, SResourcePackResponse, SStatusRequest, STabCompleteRequest,
+    SOptionsApplied, SPingRequest, SPluginMessage, SResourcePackResponse, SStatusRequest,
+    STabCompleteRequest,
 };
 use crate::registry::PacketRegistry;
 use crate::version::{ConnectionState, Direction, ProtocolVersion};
@@ -59,7 +60,9 @@ packet_table! {
     SEncryptionResponse,
     SLoginPluginResponse,
     SLoginAcknowledged,
+    SOptionsApplied,
     CLoginDisconnect,
+    CApplyOptions,
     CEncryptionRequest,
     CLoginSuccess,
     CSetCompression,

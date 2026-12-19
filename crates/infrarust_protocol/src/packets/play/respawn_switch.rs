@@ -76,10 +76,14 @@ fn encode_switch_respawn(
         w.write_string(&dim_name)?;
     }
     w.write_string(&dim_name)?;
-    w.write_i64_be(HASHED_SEED)?;
+    if version.less_than(ProtocolVersion::V26_4) {
+        w.write_i64_be(HASHED_SEED)?;
+    }
     w.write_u8(GAMEMODE_SURVIVAL)?;
     w.write_i8(PREVIOUS_GAMEMODE_NONE)?;
-    w.write_bool(IS_DEBUG)?;
+    if version.less_than(ProtocolVersion::V26_4) {
+        w.write_bool(IS_DEBUG)?;
+    }
     w.write_bool(IS_FLAT)?;
 
     if version.less_than(ProtocolVersion::V1_19_3) {
@@ -449,6 +453,16 @@ mod tests {
             ProtocolVersion::V26_3,
             "146d696e6563726166743a7468655f6e6574686572146d696e6563726166743a7468655f6e6574686572000000000000000000ff0000010000",
             "116d696e6563726166743a7468655f656e64116d696e6563726166743a7468655f656e64000000000000000000ff0000010000",
+        ),
+        (
+            ProtocolVersion::V26_4,
+            "146d696e6563726166743a7468655f6e6574686572146d696e6563726166743a7468655f6e657468657200ff00010000",
+            "116d696e6563726166743a7468655f656e64116d696e6563726166743a7468655f656e6400ff00010000",
+        ),
+        (
+            ProtocolVersion::V26_4_1,
+            "146d696e6563726166743a7468655f6e6574686572146d696e6563726166743a7468655f6e657468657200ff00010000",
+            "116d696e6563726166743a7468655f656e64116d696e6563726166743a7468655f656e6400ff00010000",
         ),
     ];
 

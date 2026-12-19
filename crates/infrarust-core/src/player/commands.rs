@@ -219,9 +219,25 @@ impl CommandInbox {
             ClientCommand::Transfer { host, port } => {
                 let port = i32::from(port);
                 if config {
-                    encode_packet(&CConfigTransfer { host, port }, version, registry)?
+                    encode_packet(
+                        &CConfigTransfer {
+                            host,
+                            port,
+                            properties: Default::default(),
+                        },
+                        version,
+                        registry,
+                    )?
                 } else {
-                    encode_packet(&CTransfer { host, port }, version, registry)?
+                    encode_packet(
+                        &CTransfer {
+                            host,
+                            port,
+                            properties: Default::default(),
+                        },
+                        version,
+                        registry,
+                    )?
                 }
             }
         };

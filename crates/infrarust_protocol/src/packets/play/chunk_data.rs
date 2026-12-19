@@ -40,6 +40,7 @@ impl Packet for CChunkData {
         V1_21_9 => 0x2C,
         V26_1   => 0x2D,
         V26_3   => 0x2E,
+        V26_4   => 0x2F,
     ];
 
     fn decode(_r: &mut &[u8], _version: ProtocolVersion) -> ProtocolResult<Self> {

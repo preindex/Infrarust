@@ -43,6 +43,8 @@ const C_GAME_EVENT: &[(i32, Option<i32>)] = &[
     (775, Some(0x26)),
     (776, Some(0x26)),
     (777, Some(0x27)),
+    (778, Some(0x28)),
+    (779, Some(0x28)),
 ];
 
 const C_SET_CENTER_CHUNK: &[(i32, Option<i32>)] = &[
@@ -83,6 +85,8 @@ const C_SET_CENTER_CHUNK: &[(i32, Option<i32>)] = &[
     (775, Some(0x5E)),
     (776, Some(0x5E)),
     (777, Some(0x60)),
+    (778, Some(0x61)),
+    (779, Some(0x61)),
 ];
 
 const C_CHUNK_DATA: &[(i32, Option<i32>)] = &[
@@ -123,6 +127,8 @@ const C_CHUNK_DATA: &[(i32, Option<i32>)] = &[
     (775, Some(0x2D)),
     (776, Some(0x2D)),
     (777, Some(0x2E)),
+    (778, Some(0x2F)),
+    (779, Some(0x2F)),
 ];
 
 const C_SET_DEFAULT_SPAWN_POSITION: &[(i32, Option<i32>)] = &[
@@ -163,6 +169,8 @@ const C_SET_DEFAULT_SPAWN_POSITION: &[(i32, Option<i32>)] = &[
     (775, Some(0x61)),
     (776, Some(0x61)),
     (777, Some(0x63)),
+    (778, Some(0x64)),
+    (779, Some(0x64)),
 ];
 
 const C_SYNCHRONIZE_PLAYER_POSITION: &[(i32, Option<i32>)] = &[
@@ -203,6 +211,8 @@ const C_SYNCHRONIZE_PLAYER_POSITION: &[(i32, Option<i32>)] = &[
     (775, Some(0x48)),
     (776, Some(0x48)),
     (777, Some(0x49)),
+    (778, Some(0x4A)),
+    (779, Some(0x4A)),
 ];
 
 #[test]
