@@ -210,10 +210,6 @@ impl<C: Cipher> FramedStream<C> {
 }
 
 impl FramedStream<Encryptable> {
-    pub fn encryption_enabled(&self) -> bool {
-        self.cipher.encrypt.is_some()
-    }
-
     pub fn enable_encryption(&mut self, key: &[u8; 16]) -> Result<(), CoreError> {
         if !self.decoder.read_buf_mut().is_empty() {
             return Err(CoreError::Auth(

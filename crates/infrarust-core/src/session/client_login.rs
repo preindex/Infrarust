@@ -37,13 +37,11 @@ pub(crate) async fn complete_login_within(
     )
     .await?;
 
-    let options = if version.no_less_than(ProtocolVersion::V26_4) {
-        u8::from(client.encryption_enabled())
-            | if ctx.services.config.compression_threshold >= 0 {
-                0x02
-            } else {
-                0
-            }
+    // ApplyOptions already activated encryption during online authentication.
+    let options = if version.no_less_than(ProtocolVersion::V26_4)
+        && ctx.services.config.compression_threshold >= 0
+    {
+        0x02
     } else {
         0
     };
@@ -178,5 +176,66 @@ async fn consume_login_acknowledged(
         None => Err(CoreError::Protocol(
             infrarust_protocol::ProtocolError::invalid("expected LoginAcknowledged from client"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::limbo::test_helpers::test_proxy_services;
+    use crate::player::PlayerSession;
+    use crate::session::context::test_helpers::{test_connector, test_context, test_io};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[tokio::test]
+    async fn modern_login_success_only_activates_compression_after_encryption() {
+        for version in [ProtocolVersion::V26_4, ProtocolVersion::V26_4_1] {
+            let services = test_proxy_services();
+            let connector = test_connector();
+            let (player, _commands) = PlayerSession::new_test(true);
+            let mut ctx = test_context(&services, &connector, player);
+            ctx.handshake.protocol_version = version;
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (accepted, _) = listener.accept().await.unwrap();
+            let mut client = ClientBridge::new(accepted, Default::default(), version);
+            let mut peer = ClientBridge::new(stream, Default::default(), version);
+            // Both ends have already activated encryption through ApplyOptions.
+            let key = [1; 16];
+            client.enable_encryption(&key).unwrap();
+            peer.enable_encryption(&key).unwrap();
+            let mut io = test_io(&ctx, client);
+            let registry = ctx.registry();
+
+            let client_side = async {
+                let frame = peer.read_frame().await.unwrap().unwrap();
+                let compression = registry
+                    .decode_as::<CSetCompression>(&frame, version)
+                    .unwrap()
+                    .unwrap();
+                let frame = peer.read_frame().await.unwrap().unwrap();
+                let success = registry
+                    .decode_as::<CLoginSuccess>(&frame, version)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(success.options, 0x02, "protocol {}", version.0);
+                peer.send_packet(&SLoginAcknowledged, registry)
+                    .await
+                    .unwrap();
+                compression.threshold.0
+            };
+            let (result, threshold) = tokio::join!(
+                complete_login_within(&ctx, &mut io, Duration::from_secs(2)),
+                client_side,
+            );
+            result.unwrap();
+            assert_eq!(io.client.compression_threshold(), Some(threshold));
+            assert_eq!(io.client.state(), ConnectionState::Config);
+        }
     }
 }
