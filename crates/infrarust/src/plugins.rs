@@ -46,6 +46,15 @@ pub fn build_static_loader(
         });
     }
 
+    #[cfg(feature = "plugin-discord")]
+    {
+        use infrarust_api::plugin::Plugin;
+        let discord = infrarust_plugin_discord::DiscordPlugin::default();
+        loader.register(discord.metadata(), || {
+            Box::new(infrarust_plugin_discord::DiscordPlugin::default())
+        });
+    }
+
     // Admin API: always compiled, conditionally registered based on [web] config
     if let Some(web) = web_config.filter(|w| w.enable_api) {
         use infrarust_api::plugin::Plugin;
